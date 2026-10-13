@@ -178,7 +178,38 @@ try (Session transacted = connection.createSession(Session.SESSION_TRANSACTED)) 
 * Closing a transacted session rolls its transaction back. Closing a client-acknowledged session acknowledges nothing: its unacknowledged messages are given back.
 * `Message.acknowledge()` does nothing in the other modes, and throws `IllegalStateException` once its client-acknowledged session is closed.
 
-These are local transactions: they cover one session. XA is planned for milestone M13.
+These are local transactions: they cover one session. For a transaction that covers more, see <<xa>>.
+
+[#xa]
+== Distributed transactions (XA)
+
+A session can take part in a transaction it does not decide itself: a transaction manager drives it through its `XAResource`, beside a database or another broker (chapter 11 of the specification). `TassisConnectionFactory` is also an `XAConnectionFactory`, for a broker of the JVM.
+
+[source,java]
+----
+XAConnection connection = factory.createXAConnection();
+XASession session = connection.createXASession();
+XAResource resource = session.getXAResource();   // what the transaction manager enlists
+
+// between the start and the end the transaction manager asks for,
+// what the session sends and receives belongs to the transaction
+session.createProducer(queue).send(session.createTextMessage("one"));
+----
+
+`createXAContext()` gives the same in the simplified API, and `createXAQueueConnection()` and `createXATopicConnection()` the variants by domain. `DistributedHello`, in `tassis-examples`, plays a whole transaction in two phases by hand.
+
+An application does not usually call the `XAResource` itself. This milestone delivers the resource; enlisting it in a Jakarta Transactions transaction (`@Transactional`, `UserTransaction`) is milestone M13-2, and until then an application that wants it hands the resource to its transaction manager with `Transaction.enlistResource`.
+
+* **The transaction manager decides.** `commit` and `rollback` on the session, or on the context, throw `TransactionInProgressException`.
+* **Outside a transaction the session sends at once** and acknowledges what it receives, like an automatically acknowledged one.
+* **Two phases.** Once a branch is prepared the broker holds it, whatever becomes of the session and of its connection: what it sent is not visible, what it consumed is neither visible nor redelivered, until the transaction manager commits it or rolls it back. The resource that prepared it can do that even once its connection is closed, and so can any XA session of the same broker; `recover` lists the prepared branches. That is how a transaction manager finishes after a failure of its own.
+* **A branch that is not prepared goes with its session.** Closing the session or its connection rolls it back.
+* **Timeout.** `setTransactionTimeout(seconds)` applies to the branches started afterwards: one that is not prepared in time is rolled back, and the messages it held are free again. There is no limit by default, and a prepared branch never times out.
+* **One branch per session.** `isSameRM` answers true for the resource itself only: the same transaction on two sessions is two branches, each prepared and committed.
+
+WARNING: A prepared branch is in memory, like the messages. If the JVM of the broker stops between the two phases, the branch is lost: what it consumed is lost with the broker's messages, and what it sent was never sent. Two-phase commit protects a Tassis transaction against the failure of the other resources and of the transaction manager, not against the loss of the broker.
+
+A broker of the network has no distributed transactions: `createXAConnection()` on a factory of one throws `JMSException`. See xref:reference.adoc#limits[Limits].
 
 == Redelivery
 
@@ -812,5 +843,5 @@ Other beans share it and the container manages it, so the methods that would cha
 
 Two consequences:
 
-* a `SESSION_TRANSACTED` injected context cannot commit what it sends, so that mode is of no use before milestone M13;
+* a `SESSION_TRANSACTED` injected context cannot commit what it sends, so that mode is of no use before milestone M13-2;
 * the messages a `CLIENT_ACKNOWLEDGE` injected context consumes cannot be acknowledged, and are redelivered once the request ends. Consume with the default mode.

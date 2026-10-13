@@ -33,6 +33,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -319,6 +320,8 @@ public final class Broker {
     // Who created each temporary destination: it goes when its connection does.
     private final Map<String, LocalConnection> temporaryOwners = new HashMap<>();
     private final Set<String> clientIds = new HashSet<>();
+    // The branches of distributed transactions that are prepared: the broker's, not a connection's.
+    private final Map<BrokerConnection.BranchId, Prepared> prepared = new LinkedHashMap<>();
     private final AtomicLong messageIds = new AtomicLong();
     private final AtomicLong temporaryIds = new AtomicLong();
     private long sequence;
@@ -572,24 +575,120 @@ public final class Broker {
             }
             Object publisher = connection.identity();
             for (Outgoing outgoing : messages) {
-                if (!outgoing.topic()) {
-                    store(storageOf(outgoing.destination()), outgoing.message());
-                    continue;
-                }
-                for (Subscription subscription : subscriptionsByTopic.getOrDefault(outgoing.destination(), List.of())) {
-                    // §8.3.1: a noLocal subscription ignores what its own connection publishes.
-                    boolean local = Objects.equals(subscription.subscriber, publisher);
-                    Selector selector = subscription.request.selector();
-                    // §4.2.2: a message the selector rejects is never part of the subscription.
-                    boolean selected = selector == null || selector.matches(outgoing.message(), 1);
-                    if (selected && !(subscription.request.noLocal() && local)) {
-                        store(subscription.storage, outgoing.message());
-                    }
-                }
+                deliver(outgoing, publisher);
             }
             for (BrokerConnection.Delivery delivery : consumed) {
                 connection.unsettled.remove(delivery);
             }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Adds a message to its queue, or to the subscriptions of its topic. Under the lock. */
+    private void deliver(Outgoing outgoing, Object publisher) {
+        if (!outgoing.topic()) {
+            store(storageOf(outgoing.destination()), outgoing.message());
+            return;
+        }
+        for (Subscription subscription : subscriptionsByTopic.getOrDefault(outgoing.destination(), List.of())) {
+            // §8.3.1: a noLocal subscription ignores what its own connection publishes.
+            boolean local = Objects.equals(subscription.subscriber, publisher);
+            Selector selector = subscription.request.selector();
+            // §4.2.2: a message the selector rejects is never part of the subscription.
+            boolean selected = selector == null || selector.matches(outgoing.message(), 1);
+            if (selected && !(subscription.request.noLocal() && local)) {
+                store(subscription.storage, outgoing.message());
+            }
+        }
+    }
+
+    // ---- distributed transactions ------------------------------------------
+
+    /**
+     * A branch the broker answers for since it was prepared: nothing of it is visible, and
+     * nothing of it belongs to a connection any more.
+     *
+     * @param publisher who sent the messages, for {@code noLocal}
+     */
+    private record Prepared(Object publisher, List<Outgoing> sends, List<Delivery> consumed) {
+    }
+
+    /** See {@link BrokerConnection#prepare}. */
+    void prepare(LocalConnection connection, BrokerConnection.BranchId branch, Collection<Outgoing> sends,
+            Collection<? extends BrokerConnection.Delivery> consumed) throws JMSException {
+        lock.lock();
+        try {
+            checkOpen(connection);
+            if (prepared.containsKey(branch)) {
+                throw new JMSException("a branch " + branch + " is prepared already");
+            }
+            for (Outgoing outgoing : sends) {
+                checkExists(outgoing.destination(), outgoing.topic(), outgoing.temporary());
+            }
+            List<Delivery> held = new ArrayList<>(consumed.size());
+            for (BrokerConnection.Delivery delivery : consumed) {
+                if (!(delivery instanceof Delivery own) || !connection.unsettled.contains(own)) {
+                    throw new JMSException("a message of the branch was given back before it was prepared");
+                }
+                held.add(own);
+            }
+            // Nothing can fail from here on: the branch changes hands.
+            connection.unsettled.removeAll(held);
+            prepared.put(branch, new Prepared(connection.identity(), List.copyOf(sends), held));
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * See {@link BrokerConnection#commitPrepared}. A commit that was promised: it cannot fail,
+     * and whoever asks for it need not be a connection that is still open.
+     */
+    boolean commitPrepared(BrokerConnection.BranchId branch) {
+        lock.lock();
+        try {
+            Prepared held = prepared.remove(branch);
+            if (held == null) {
+                return false;
+            }
+            for (Outgoing outgoing : held.sends) {
+                boolean gone = outgoing.temporary()
+                        && !(outgoing.topic() ? temporaryTopics : temporaryQueues).contains(outgoing.destination());
+                if (!gone) {
+                    deliver(outgoing, held.publisher);
+                }
+            }
+            // The deliveries left their connection when the branch was prepared: they are settled.
+            return true;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** See {@link BrokerConnection#rollbackPrepared}. */
+    boolean rollbackPrepared(BrokerConnection.BranchId branch) {
+        lock.lock();
+        try {
+            Prepared held = prepared.remove(branch);
+            if (held == null) {
+                return false;
+            }
+            for (Delivery delivery : held.consumed) {
+                giveBack(delivery);
+            }
+            return true;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** See {@link BrokerConnection#preparedBranches}. */
+    List<BrokerConnection.BranchId> preparedBranches(LocalConnection connection) throws JMSException {
+        lock.lock();
+        try {
+            checkOpen(connection);
+            return List.copyOf(prepared.keySet());
         } finally {
             lock.unlock();
         }

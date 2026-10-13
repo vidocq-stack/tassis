@@ -23,6 +23,79 @@ which question it answers, and `Rig` who is behind the name of a provider.
 
 ---
 
+## BENCH-20261013-02 — XA costs an ordinary session nothing (M13-1)
+
+- **Date**: 2026-10-13
+- **Commit**: the commit of M13-1 (branch `feat/m13-1-xa-resource`), and `b98d762` before it
+- **JVM**: Temurin 25+36-LTS, default flags
+- **Hardware**: AMD Ryzen 7 5800X (8 cores, 16 threads), 16 GB given to WSL2
+- **OS**: Ubuntu 20.04.6 LTS under WSL2, Linux 5.15.167.4
+- **Why**: M13-1 puts a test on the path of every send and of every receive of a session
+  (`TassisSession.send`, `delivered`), and makes `TassisSession` a class with a subclass. The
+  question is whether a session that is not one of a distributed transaction pays for it.
+  Nothing here measures XA itself.
+- **Exact command**, on the jar of each commit. First series, `b98d762` then M13-1:
+  ```bash
+  ./mvnw -ntp -Pbench -pl tassis-bench -am verify        # Maven 3.9.16
+  java -jar tassis-bench/target/benchmarks.jar 'RoundTripBench|ListenerBench' \
+      -p provider=tassis-vm -p mode=auto -prof gc
+  ```
+  Second series, in the other order, M13-1 then `b98d762`:
+  ```bash
+  java -jar tassis-bench/target/benchmarks.jar RoundTripBench -p provider=tassis-vm -prof gc
+  ```
+- **Results**, first series, before (`b98d762`):
+  ```
+  Benchmark                                    (mode)  (provider)  (size)   Mode  Cnt        Score       Error   Units
+  ListenerBench.deliver                          auto   tassis-vm     N/A  thrpt   10   455547.483 ± 21451.188   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm       auto   tassis-vm     N/A  thrpt   10     2137.229 ±    14.553    B/op
+  RoundTripBench.roundTrip                        N/A   tassis-vm     100  thrpt   10  2882863.942 ± 91666.740   ops/s
+  RoundTripBench.roundTrip:gc.alloc.rate.norm     N/A   tassis-vm     100  thrpt   10     2080.001 ±     0.001    B/op
+  RoundTripBench.roundTrip                        N/A   tassis-vm   10000  thrpt   10   195810.113 ±  3303.534   ops/s
+  RoundTripBench.roundTrip:gc.alloc.rate.norm     N/A   tassis-vm   10000  thrpt   10    41664.012 ±     0.001    B/op
+  ```
+  First series, after (M13-1):
+  ```
+  ListenerBench.deliver                          auto   tassis-vm     N/A  thrpt   10   473859.587 ±  30726.443   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm       auto   tassis-vm     N/A  thrpt   10     2077.724 ±      1.325    B/op
+  RoundTripBench.roundTrip                        N/A   tassis-vm     100  thrpt   10  2687757.183 ± 124779.394   ops/s
+  RoundTripBench.roundTrip:gc.alloc.rate.norm     N/A   tassis-vm     100  thrpt   10     2032.001 ±      0.001    B/op
+  RoundTripBench.roundTrip                        N/A   tassis-vm   10000  thrpt   10   185087.106 ±  12650.724   ops/s
+  RoundTripBench.roundTrip:gc.alloc.rate.norm     N/A   tassis-vm   10000  thrpt   10    41616.013 ±      0.001    B/op
+  ```
+  Second series, after (M13-1), run first:
+  ```
+  RoundTripBench.roundTrip                      tassis-vm     100  thrpt   10  2854449.303 ± 110653.381   ops/s
+  RoundTripBench.roundTrip:gc.alloc.rate.norm   tassis-vm     100  thrpt   10     2032.001 ±      0.001    B/op
+  RoundTripBench.roundTrip                      tassis-vm   10000  thrpt   10   196519.458 ±   7666.644   ops/s
+  RoundTripBench.roundTrip:gc.alloc.rate.norm   tassis-vm   10000  thrpt   10    41628.012 ±     19.124    B/op
+  ```
+  Second series, before (`b98d762`), run second:
+  ```
+  RoundTripBench.roundTrip                      tassis-vm     100  thrpt   10  2851067.345 ± 71112.780   ops/s
+  RoundTripBench.roundTrip:gc.alloc.rate.norm   tassis-vm     100  thrpt   10     2080.001 ±     0.001    B/op
+  RoundTripBench.roundTrip                      tassis-vm   10000  thrpt   10   192057.941 ±  3859.472   ops/s
+  RoundTripBench.roundTrip:gc.alloc.rate.norm   tassis-vm   10000  thrpt   10    41664.012 ±     0.001    B/op
+  ```
+- **Comparison with the previous run**, operations a second:
+
+  | Benchmark, in the JVM | series | before | after | |
+  |---|---|---|---|---|
+  | `RoundTripBench`, 100 bytes | first | 2 883 000 | 2 688 000 | 7 % slower, the intervals barely touch |
+  | `RoundTripBench`, 100 bytes | second | 2 851 000 | 2 854 000 | the same |
+  | `RoundTripBench`, 10 kB | first | 195 800 | 185 100 | within the errors |
+  | `RoundTripBench`, 10 kB | second | 192 100 | 196 500 | within the errors |
+  | `ListenerBench` | first | 455 500 | 473 900 | within the errors |
+
+- **Nothing changed for an ordinary session.** The first series showed the round trip of 100
+  bytes 7 % slower, with the jar of M13-1 run second; run first, in the second series, it is
+  as fast as the other to a thousandth. The gap of the first series is the machine, not the
+  code, and no conclusion rests on it.
+- **A message allocates 48 bytes less**, in every run of both series (2 032 against 2 080 for
+  100 bytes). The cause was not looked for.
+
+---
+
 ## BENCH-20261013-01 — The AMQP code copies a body a few times, not dozens (M12-5)
 
 - **Date**: 2026-10-13

@@ -26,6 +26,7 @@ import io.vidocq.tassis.server.TassisServer;
 import jakarta.jms.JMSException;
 import java.util.Map;
 import java.util.UUID;
+import javax.transaction.xa.XAException;
 import org.junit.jupiter.api.Test;
 
 /** The examples quoted by the documentation do what the documentation says. */
@@ -55,6 +56,11 @@ class ExamplesTest {
         try (TassisServer server = TassisServer.forBroker(broker).port(0).start()) {
             assertEquals("hello 1, over 1 connection", PooledHello.sendAndReceive(server.port()));
         }
+    }
+
+    @Test
+    void distributedExampleShowsItsMessageOnlyOnceCommitted() throws JMSException, XAException {
+        assertEquals("nothing, then hello", DistributedHello.sendInATransaction(new TassisConnectionFactory(broker)));
     }
 
     @Test

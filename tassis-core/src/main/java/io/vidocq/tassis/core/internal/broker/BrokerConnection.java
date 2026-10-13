@@ -22,7 +22,9 @@ package io.vidocq.tassis.core.internal.broker;
 import io.vidocq.tassis.core.internal.message.TassisMessage;
 import io.vidocq.tassis.core.internal.selector.Selector;
 import jakarta.jms.JMSException;
+import java.util.Arrays;
 import java.util.Collection;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 
@@ -68,6 +70,44 @@ public interface BrokerConnection {
         boolean describesTheSameAs(Subscribing other) {
             return topic.equals(other.topic) && noLocal == other.noLocal
                     && Objects.equals(selector, other.selector);
+        }
+    }
+
+    /**
+     * The name of a branch of a distributed transaction: what a transaction manager calls an
+     * Xid, read once and compared by content. The broker gives it no meaning.
+     */
+    record BranchId(int formatId, byte[] globalId, byte[] qualifier) {
+
+        public BranchId {
+            globalId = globalId.clone();
+            qualifier = qualifier.clone();
+        }
+
+        @Override
+        public byte[] globalId() {
+            return globalId.clone();
+        }
+
+        @Override
+        public byte[] qualifier() {
+            return qualifier.clone();
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof BranchId(int format, byte[] global, byte[] branch) && formatId == format
+                    && Arrays.equals(globalId, global) && Arrays.equals(qualifier, branch);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * (31 * formatId + Arrays.hashCode(globalId)) + Arrays.hashCode(qualifier);
+        }
+
+        @Override
+        public String toString() {
+            return formatId + ":" + HexFormat.of().formatHex(globalId) + ":" + HexFormat.of().formatHex(qualifier);
         }
     }
 
@@ -160,6 +200,50 @@ public interface BrokerConnection {
      * of the messages cannot be sent, none of it (§6.2.7).
      */
     void commit(Collection<Outgoing> sends, Collection<? extends Delivery> consumed) throws JMSException;
+
+    /**
+     * Prepares a branch of a distributed transaction: the broker checks that it could commit it,
+     * then takes it over. From then on the branch is the broker's and no longer the connection's:
+     * it outlives the connection, its sends stay invisible and its deliveries are neither settled
+     * nor given back, until {@link #commitPrepared} or {@link #rollbackPrepared}, which any
+     * connection may ask for. A prepared branch is in memory like everything else, and is lost
+     * with the broker.
+     *
+     * @throws JMSException if a message could not be sent, a delivery is no longer this
+     *         connection's, or the name is that of a branch already prepared: nothing is kept
+     *         then, and the caller still answers for the deliveries
+     */
+    default void prepare(BranchId branch, Collection<Outgoing> sends, Collection<? extends Delivery> consumed)
+            throws JMSException {
+        throw new JMSException("this transport has no distributed transactions");
+    }
+
+    /**
+     * Commits a prepared branch: sends its messages, settles its deliveries. A message for a
+     * temporary destination deleted since the branch was prepared is dropped. A closed
+     * connection may still ask for this, and for {@link #rollbackPrepared}: the branch is the
+     * broker's.
+     *
+     * @return false if the broker holds no prepared branch of that name
+     */
+    default boolean commitPrepared(BranchId branch) throws JMSException {
+        throw new JMSException("this transport has no distributed transactions");
+    }
+
+    /**
+     * Rolls a prepared branch back: drops its messages, gives its deliveries back as
+     * {@link #redeliver} does.
+     *
+     * @return false if the broker holds no prepared branch of that name
+     */
+    default boolean rollbackPrepared(BranchId branch) throws JMSException {
+        throw new JMSException("this transport has no distributed transactions");
+    }
+
+    /** The prepared branches the broker holds, whichever connection prepared them. */
+    default List<BranchId> preparedBranches() throws JMSException {
+        throw new JMSException("this transport has no distributed transactions");
+    }
 
     /**
      * Attaches a consumer to a queue.

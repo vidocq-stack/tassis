@@ -326,8 +326,8 @@ Inside `tassis-core`, only `io.vidocq.tassis.core` is exported (`TassisConnectio
 | The Tassis client over AMQP (`tassis:amqp://host`), with heartbeats and the `ExceptionListener` for a lost connection | ✅ |
 | Over AMQP: TLS (`amqps`), for the server and for the Tassis client | ✅ |
 | `JMSContext` injection with CDI, request scope (on Vauban) | ✅ |
-| `JMSContext` injection in a JTA transaction | M13 |
-| XA and JTA | M13 |
+| XA for the broker of the JVM: `XAConnectionFactory`, `XASession`, `XAJMSContext`, two-phase `XAResource` with recovery | ✅ |
+| JTA enlistment (`@Transactional`, `UserTransaction`), `JMSContext` injection in a JTA transaction | M13-2 |
 
 ## TCK Validation
 

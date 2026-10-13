@@ -45,7 +45,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * a {@link BrokerConnection} only.
  * It is created stopped: its consumers receive nothing until {@link #start()}.
  */
-public final class TassisConnection implements QueueConnection, TopicConnection {
+public sealed class TassisConnection implements QueueConnection, TopicConnection permits TassisXAConnection {
 
     private final BrokerConnection link;
     private final Domain domain;
@@ -225,7 +225,16 @@ public final class TassisConnection implements QueueConnection, TopicConnection 
             }
             default -> throw new JMSException("unknown session mode " + sessionMode);
         }
-        TassisSession session = new TassisSession(this, sessionMode, sessionDomain);
+        return opened(new TassisSession(this, sessionMode, sessionDomain));
+    }
+
+    /** Opens the session of a distributed transaction (chapter 11). */
+    TassisXASession openXASession(Domain sessionDomain) throws JMSException {
+        use();
+        return opened(new TassisXASession(this, sessionDomain));
+    }
+
+    private <S extends TassisSession> S opened(S session) throws IllegalStateException {
         sessions.add(session);
         // A concurrent close either sees the session in the list, or has raised the flag checked here.
         if (closed) {
@@ -233,6 +242,10 @@ public final class TassisConnection implements QueueConnection, TopicConnection 
             throw new IllegalStateException("the connection is closed");
         }
         return session;
+    }
+
+    Domain domain() {
+        return domain;
     }
 
     @Override

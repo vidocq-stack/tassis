@@ -34,6 +34,7 @@ import jakarta.jms.ExceptionListener;
 import jakarta.jms.IllegalStateRuntimeException;
 import jakarta.jms.JMSConsumer;
 import jakarta.jms.JMSContext;
+import jakarta.jms.JMSException;
 import jakarta.jms.JMSProducer;
 import jakarta.jms.JMSRuntimeException;
 import jakarta.jms.MapMessage;
@@ -61,7 +62,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * <p>The session is created with the first thing that needs one, so that
  * {@code setClientID} can still be called on a new context (§6.1.2).
  */
-public final class TassisContext implements JMSContext {
+public sealed class TassisContext implements JMSContext permits TassisXAContext {
 
     private final TassisConnection connection;
     // How many open contexts use the connection.
@@ -115,12 +116,17 @@ public final class TassisContext implements JMSContext {
                 if (closing) {
                     throw new IllegalStateRuntimeException("the context is being closed");
                 }
-                session = (TassisSession) Unchecked.get(() -> connection.createSession(sessionMode));
+                session = Unchecked.get(() -> openSession(connection));
             }
             return session;
         } finally {
             lifecycle.unlock();
         }
+    }
+
+    /** Opens the session of this context. */
+    TassisSession openSession(TassisConnection connection) throws JMSException {
+        return (TassisSession) connection.createSession(sessionMode);
     }
 
     // ---- the connection half -----------------------------------------------

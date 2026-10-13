@@ -22,6 +22,9 @@
  */
 module io.vidocq.tassis.core {
     requires transitive io.vidocq.tassis.api;
+    // XAResource, Xid and XAException are what the connection factory gives a transaction manager
+    // (chapter 11): part of the API, so readable by whoever reads this module. A module of the JDK.
+    requires transitive java.transaction.xa;
 
     exports io.vidocq.tassis.core;
 

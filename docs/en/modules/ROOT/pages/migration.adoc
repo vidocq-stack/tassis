@@ -82,11 +82,11 @@ Destinations need no declaration on the broker: a queue or a topic exists from i
 
 | `@Inject JMSContext`
 | Available on Vauban, within a request. Not within a JTA transaction outside a request
-| M13
+| M13-2
 
 | XA, or a transaction shared with a database
-| Local transactions only
-| M13
+| The `XAResource` of a session of the broker of the JVM, to enlist by hand. No automatic enlistment, nothing through the network, and a prepared transaction does not survive the broker's JVM
+| M13-2 for the enlistment
 
 | A dead-letter queue, a redelivery delay
 | None. A message whose automatically acknowledged listener keeps failing is dropped after a configurable number of deliveries, 10 by default; in the other modes redelivery has no limit

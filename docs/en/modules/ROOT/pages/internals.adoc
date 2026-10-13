@@ -65,6 +65,15 @@ The client objects never name the class `Broker`. `TassisConnectionFactory` obta
 
 The interface stays at the level of the connection. There is no session on the broker's side: a transacted session buffers its sends and hands them over, with the deliveries to settle, in one `commit` request.
 
+[#xa]
+=== Distributed transactions
+
+The session of a distributed transaction (`TassisXASession`) is that same transacted session, whose transaction is a branch its `TassisXAResource` associates it with. A branch that is not prepared is client state: the two lists of the session while it works for the branch, a copy of them beside the resource while it does not (suspended, or ended and awaiting its outcome). Its one-phase commit is the `commit` request of any session.
+
+`prepare(branch, sends, consumed)` is where a branch changes hands. The broker checks what a commit would check, then takes the branch: the deliveries leave `LocalConnection.unsettled`, so that the closing of the connection no longer gives them back, and the whole is kept in `Broker.prepared` under the name of the branch. `commitPrepared` and `rollbackPrepared` take a name and nothing else, from any connection, and `preparedBranches` lists them: the broker is where a transaction manager finds its branches after a failure. The four requests are refused by the transport of the network.
+
+The timeout of a branch is a virtual thread started with the branch and interrupted when the branch is prepared, committed or rolled back. At the deadline it undoes the work under `TassisSession.work` and leaves the branch known as one that can only be rolled back.
+
 == Storage and subscriptions
 
 `Broker.Storage` holds the messages waiting for the consumers of **one queue or one subscription**, in a `TreeSet` ordered by priority, highest first, then by a sequence number the broker assigns when it stores the message.
@@ -146,7 +155,7 @@ A session records which thread is currently inside one of its message listeners 
 | Held around every `onMessage` call of the session.
 
 | `TassisSession.work`
-| The session's unsettled deliveries, its uncommitted sends, and the bookkeeping of its completion callbacks.
+| The session's unsettled deliveries, its uncommitted sends, and the bookkeeping of its completion callbacks. For the session of a distributed transaction, also the branches of its `XAResource`.
 
 | The broker lock (`Broker.lock`)
 | All broker state, that of its connections included: whether a connection is started, its consumers and whether each one listens, its unsettled deliveries, its temporary destinations.

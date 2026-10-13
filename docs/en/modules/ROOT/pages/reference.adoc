@@ -41,7 +41,7 @@ Not released: build from source (see xref:getting-started.adoc[Getting started])
 | `requires transitive jakarta.messaging`. No package of its own.
 
 | `io.vidocq.tassis.core`
-| `requires transitive io.vidocq.tassis.api` and `exports io.vidocq.tassis.core`. No other package is exported to applications, and no package is opened. Internal packages are exported by name to the two modules of the network transport and to the module of the pool, and it `uses` the transport service one of them provides.
+| `requires transitive io.vidocq.tassis.api`, `requires transitive java.transaction.xa` (a module of the JDK, for the `XAResource` of xref:usage.adoc#xa[distributed transactions]) and `exports io.vidocq.tassis.core`. No other package is exported to applications, and no package is opened. Internal packages are exported by name to the two modules of the network transport and to the module of the pool, and it `uses` the transport service one of them provides.
 
 | `io.vidocq.tassis.server`
 | `requires io.vidocq.tassis.core` and `io.vidocq.tassis.amqp`, `exports io.vidocq.tassis.server`. No package is opened.
@@ -440,8 +440,9 @@ No milestone plans these today.
 | Message expiration, delivery delay, priority | Supported
 | `ExceptionListener` | Stored and returned, never called: the in-VM broker has no connection to lose
 | `Session.setMessageListener`, `Session.getMessageListener`, `Session.run`, the `createConnectionConsumer` family | Not implemented: `UnsupportedOperationException`. They are the optional application server facilities of chapter 11 of the specification, and are not on the roadmap.
-| XA: `XAConnectionFactory`, `XAConnection`, `XASession`, `XAJMSContext` | Not implemented. Milestone M13.
-| `JMSContext` injection with CDI (§12.4) | Supported on Vauban, in the request scope. The transaction scope is milestone M13.
+| XA: `XAConnectionFactory`, `XAConnection`, `XASession`, `XAJMSContext` and their queue and topic variants, `XAResource` | Supported for a broker of the JVM: see xref:usage.adoc#xa[Distributed transactions]. Not through the network.
+| Enlistment in a Jakarta Transactions transaction (`@Transactional`, `UserTransaction`) | Not implemented. Milestone M13-2.
+| `JMSContext` injection with CDI (§12.4) | Supported on Vauban, in the request scope. The transaction scope is milestone M13-2.
 | Authentication (§6.1.1) | Supported: a user registry per broker, administered with `TassisBroker`. No authorization.
 |===
 
@@ -473,7 +474,7 @@ A broker lives in the JVM that created it, and `TassisServer` opens it to AMQP 1
 * **No reconnection.** A Tassis client whose connection is lost is told through its `ExceptionListener` and creates another connection itself.
 * **Against another broker than Tassis, the Tassis client is tried on one.** It is run against Apache ActiveMQ Artemis: see xref:usage.adoc#third-party[A broker that is not Tassis]. The conventions of Jakarta Messaging over AMQP 1.0 are no standard, and another broker may read them otherwise.
 
-Distributed transactions will not go through the network: AMQP 1.0 leaves them unspecified. Local transactions do.
+Distributed transactions do not go through the network: AMQP 1.0 leaves them unspecified, and the factory of a broker of the network refuses `createXAConnection()`. Local transactions do.
 
 A message a network client rejects, or declares undeliverable to itself, is dropped: there is no dead-letter queue.
 
@@ -494,11 +495,17 @@ In the other cases there is no limit at all: a message that is always rolled bac
 
 No milestone plans a dead-letter queue or a redelivery delay today.
 
-=== No XA
+=== What distributed transactions do not do
 
-Transactions are local to one session. A Tassis session cannot take part in a transaction coordinated from outside, with a database for example, and the XA interfaces of the API are not implemented.
+A session of the broker of the JVM takes part in a distributed transaction through its `XAResource`: see xref:usage.adoc#xa[Distributed transactions]. What to know:
 
-Addressed by milestone M13.
+* **A prepared branch does not survive the JVM of the broker.** It is in memory, like the messages. Two-phase commit covers the failure of the other resources and of the transaction manager, not the loss of the broker.
+* **Not through the network.** A broker reached over AMQP has local transactions only.
+* **Not through the connection pool.** `TassisConnectionPool` is a `ConnectionFactory`, not an `XAConnectionFactory`.
+* **No enlistment yet.** Nothing hands the resource to a transaction manager for the application: `@Transactional` and `UserTransaction` do not cover a Tassis session before milestone M13-2.
+* **Each session is its own resource manager** (`isSameRM`): two sessions in one transaction are two branches, and neither sees what the other did before the commit.
+* **A message for a temporary destination deleted after the branch was prepared is dropped** at the commit, which can no longer fail.
+* **The timeout of a transaction is rounded to the second**, as the XA interface has it, and none applies unless the transaction manager sets one.
 
 === No JNDI
 

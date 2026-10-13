@@ -125,6 +125,27 @@ final class LocalConnection implements BrokerConnection {
     }
 
     @Override
+    public void prepare(BranchId branch, Collection<Outgoing> sends, Collection<? extends Delivery> consumed)
+            throws JMSException {
+        broker.prepare(this, branch, sends, consumed);
+    }
+
+    @Override
+    public boolean commitPrepared(BranchId branch) {
+        return broker.commitPrepared(branch);
+    }
+
+    @Override
+    public boolean rollbackPrepared(BranchId branch) {
+        return broker.rollbackPrepared(branch);
+    }
+
+    @Override
+    public List<BranchId> preparedBranches() throws JMSException {
+        return broker.preparedBranches(this);
+    }
+
+    @Override
     public Consumer attach(String queue, boolean temporary, Selector selector) throws JMSException {
         return broker.attach(this, queue, temporary, selector);
     }

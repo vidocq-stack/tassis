@@ -24,6 +24,8 @@ import io.vidocq.tassis.core.internal.broker.Transports;
 import io.vidocq.tassis.core.internal.client.Domain;
 import io.vidocq.tassis.core.internal.client.TassisConnection;
 import io.vidocq.tassis.core.internal.client.TassisContext;
+import io.vidocq.tassis.core.internal.client.TassisXAConnection;
+import io.vidocq.tassis.core.internal.client.TassisXAContext;
 import io.vidocq.tassis.core.internal.pool.ConnectionSource;
 import io.vidocq.tassis.core.internal.settings.Settings;
 import jakarta.jms.Connection;
@@ -39,6 +41,12 @@ import jakarta.jms.QueueConnection;
 import jakarta.jms.QueueConnectionFactory;
 import jakarta.jms.TopicConnection;
 import jakarta.jms.TopicConnectionFactory;
+import jakarta.jms.XAConnection;
+import jakarta.jms.XAJMSContext;
+import jakarta.jms.XAQueueConnection;
+import jakarta.jms.XAQueueConnectionFactory;
+import jakarta.jms.XATopicConnection;
+import jakarta.jms.XATopicConnectionFactory;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -100,9 +108,17 @@ import javax.net.ssl.SSLContext;
  * <p>The user name and the password a connection is created with are checked by the broker
  * once users are declared on it, with {@link TassisBroker}; until then any are accepted
  * (§6.1.1 leaves authentication to the provider).
+ *
+ * <p>The factory is also the one of distributed transactions (chapter 11), for a broker of
+ * this JVM: {@link #createXAConnection()} and {@link #createXAContext()} give a connection
+ * and a context whose sessions take part in the transactions of a transaction manager, through
+ * their {@code XAResource}. A broker of the network has none, and the factory of one refuses.
+ * The broker holds a prepared transaction in memory, like its messages: it does not survive
+ * the JVM.
  */
 public final class TassisConnectionFactory
-        implements ConnectionFactory, QueueConnectionFactory, TopicConnectionFactory {
+        implements ConnectionFactory, QueueConnectionFactory, TopicConnectionFactory,
+        XAQueueConnectionFactory, XATopicConnectionFactory {
 
     /** Name of the broker the no-argument constructor connects to. */
     public static final String DEFAULT_BROKER = Settings.DEFAULT_BROKER;
@@ -296,14 +312,18 @@ public final class TassisConnectionFactory
         try {
             return new TassisContext(connect(Domain.UNIFIED, userName, password), sessionMode);
         } catch (JMSException e) {
-            String reason = e.getMessage();
-            String code = e.getErrorCode();
-            throw switch (e) {
-                case InvalidClientIDException x -> new InvalidClientIDRuntimeException(reason, code, e);
-                case JMSSecurityException x -> new JMSSecurityRuntimeException(reason, code, e);
-                default -> new JMSRuntimeException(reason, code, e);
-            };
+            throw unchecked(e);
         }
+    }
+
+    private static JMSRuntimeException unchecked(JMSException e) {
+        String reason = e.getMessage();
+        String code = e.getErrorCode();
+        return switch (e) {
+            case InvalidClientIDException x -> new InvalidClientIDRuntimeException(reason, code, e);
+            case JMSSecurityException x -> new JMSSecurityRuntimeException(reason, code, e);
+            default -> new JMSRuntimeException(reason, code, e);
+        };
     }
 
     @Override
@@ -324,5 +344,65 @@ public final class TassisConnectionFactory
     @Override
     public JMSContext createContext(int sessionMode) {
         return context(null, null, sessionMode);
+    }
+
+    // ---- distributed transactions (chapter 11) -----------------------------
+
+    private TassisXAConnection connectXA(Domain domain, String userName, String password) throws JMSException {
+        if (settings.serverTransport() != null) {
+            throw new JMSException("distributed transactions are for a broker of this JVM: " + settings.server()
+                    + " is a broker of the network, and AMQP 1.0 leaves them unspecified");
+        }
+        BrokerConnection link = Transports.connect(settings, tls, userName, password);
+        try {
+            return new TassisXAConnection(link, domain, settings.clientId(), settings.maxListenerDeliveries());
+        } catch (JMSException | RuntimeException e) {
+            link.close();
+            throw e;
+        }
+    }
+
+    @Override
+    public XAConnection createXAConnection() throws JMSException {
+        return connectXA(Domain.UNIFIED, null, null);
+    }
+
+    @Override
+    public XAConnection createXAConnection(String userName, String password) throws JMSException {
+        return connectXA(Domain.UNIFIED, userName, password);
+    }
+
+    @Override
+    public XAQueueConnection createXAQueueConnection() throws JMSException {
+        return connectXA(Domain.QUEUE, null, null);
+    }
+
+    @Override
+    public XAQueueConnection createXAQueueConnection(String userName, String password) throws JMSException {
+        return connectXA(Domain.QUEUE, userName, password);
+    }
+
+    @Override
+    public XATopicConnection createXATopicConnection() throws JMSException {
+        return connectXA(Domain.TOPIC, null, null);
+    }
+
+    @Override
+    public XATopicConnection createXATopicConnection(String userName, String password) throws JMSException {
+        return connectXA(Domain.TOPIC, userName, password);
+    }
+
+    @Override
+    public XAJMSContext createXAContext() {
+        return createXAContext(null, null);
+    }
+
+    @Override
+    public XAJMSContext createXAContext(String userName, String password) {
+        try {
+            return new TassisXAContext(connectXA(Domain.UNIFIED, userName, password));
+        } catch (JMSException e) {
+            throw unchecked(e);
+        }
     }
 }

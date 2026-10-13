@@ -52,6 +52,7 @@ import jakarta.jms.Topic;
 import jakarta.jms.TopicPublisher;
 import jakarta.jms.TopicSession;
 import jakarta.jms.TopicSubscriber;
+import jakarta.jms.TransactionInProgressException;
 import jakarta.jms.TransactionRolledBackException;
 import java.io.Serializable;
 import java.util.ArrayList;
@@ -72,8 +73,13 @@ import java.util.concurrent.locks.ReentrantLock;
  * (rollback, recover, close). The broker keeps them meanwhile, and gives them back itself if
  * the connection ends first. For a receive of an automatically acknowledged session the broker
  * settles on delivery, and the session answers for nothing.
+ *
+ * <p>The session of a distributed transaction ({@link TassisXASession}, chapter 11) is a
+ * transacted session whose transaction is a branch a transaction manager chose for it, and
+ * which changes: the two lists below are then the work done for the branch the session is
+ * associated with. Associated with none, it sends at once and acknowledges what it receives.
  */
-public final class TassisSession implements QueueSession, TopicSession {
+public sealed class TassisSession implements QueueSession, TopicSession permits TassisXASession {
 
     private final TassisConnection connection;
     private final int acknowledgeMode;
@@ -85,6 +91,10 @@ public final class TassisSession implements QueueSession, TopicSession {
     private final List<BrokerConnection.Delivery> unsettled = new ArrayList<>();
     private final List<BrokerConnection.Outgoing> uncommittedSends = new ArrayList<>();
     private volatile boolean closed;
+    // Whether the session works for the branches of distributed transactions, and for one now.
+    // The second is written under 'work'.
+    private final boolean distributed;
+    private volatile boolean inBranch;
 
     private static final System.Logger LOG = System.getLogger(TassisSession.class.getName());
 
@@ -105,25 +115,75 @@ public final class TassisSession implements QueueSession, TopicSession {
     private final Condition completionsDone = work.newCondition();
 
     TassisSession(TassisConnection connection, int acknowledgeMode, Domain domain) {
+        this(connection, acknowledgeMode, domain, false);
+    }
+
+    /** @param distributed whether this is the session of a distributed transaction: see the class */
+    TassisSession(TassisConnection connection, int acknowledgeMode, Domain domain, boolean distributed) {
         this.connection = connection;
         this.domain = domain;
         this.acknowledgeMode = acknowledgeMode;
         this.transacted = acknowledgeMode == SESSION_TRANSACTED;
+        this.distributed = distributed;
     }
 
     /** Sends now, or with the current transaction's commit (§6.2.7). */
     void send(BrokerConnection.Outgoing outgoing) throws JMSException {
-        if (!transacted) {
+        // Not held: an ordinary session, or one of a distributed transaction with no branch.
+        if (!transacted || !heldForTheOutcome(outgoing)) {
             link().send(outgoing);
-            return;
         }
+    }
+
+    /** Keeps the message for the commit of the transaction in progress, if there is one. */
+    private boolean heldForTheOutcome(BrokerConnection.Outgoing outgoing) throws JMSException {
         work.lock();
         try {
             checkOpen();
-            uncommittedSends.add(outgoing);
+            if (inTransaction()) {
+                uncommittedSends.add(outgoing);
+                return true;
+            }
+            return false;
         } finally {
             work.unlock();
         }
+    }
+
+    /** Whether what the session does now waits for the outcome of a transaction. */
+    private boolean inTransaction() {
+        return transacted && (!distributed || inBranch);
+    }
+
+    // ---- distributed transactions (chapter 11): for TassisXAResource, under 'work' -------
+
+    ReentrantLock work() {
+        return work;
+    }
+
+    boolean isShut() {
+        return closed;
+    }
+
+    /** Makes the session work for a branch, starting from what was already done for it. */
+    void associate(List<BrokerConnection.Outgoing> sends, List<BrokerConnection.Delivery> deliveries) {
+        uncommittedSends.addAll(sends);
+        unsettled.addAll(deliveries);
+        inBranch = true;
+    }
+
+    /** Ends the session's work for its branch, and moves what it did for it to the two lists. */
+    void dissociate(List<BrokerConnection.Outgoing> sends, List<BrokerConnection.Delivery> deliveries) {
+        sends.addAll(uncommittedSends);
+        deliveries.addAll(unsettled);
+        uncommittedSends.clear();
+        unsettled.clear();
+        inBranch = false;
+    }
+
+    /** Rolls back the branches the session is not working for, as it closes. Under 'work'. */
+    void abandonBranches() {
+        // Only the session of a distributed transaction has branches: see TassisXASession.
     }
 
     /**
@@ -143,7 +203,7 @@ public final class TassisSession implements QueueSession, TopicSession {
         if (delivery == null) {
             return null;
         }
-        if (automaticallyAcknowledged() && !toAListener) {
+        if (settlesOnDelivery() && !toAListener) {
             return delivery.message();
         }
         work.lock();
@@ -152,6 +212,12 @@ public final class TassisSession implements QueueSession, TopicSession {
                 // The application will not see this message: the delivery does not count.
                 link().returnUndelivered(delivery);
                 return null;
+            }
+            if (distributed && !inBranch && !toAListener) {
+                // Associated with no branch: acknowledged at once. Decided here, under the lock a
+                // transaction manager takes to change the association, and nowhere before: the
+                // receive may have waited while the session joined or left a branch.
+                return link().settle(delivery) ? delivery.message() : null;
             }
             if (acknowledgeMode == CLIENT_ACKNOWLEDGE) {
                 delivery.message().onAcknowledge(this::acknowledgeAll);
@@ -184,7 +250,16 @@ public final class TassisSession implements QueueSession, TopicSession {
     }
 
     boolean automaticallyAcknowledged() {
-        return !transacted && acknowledgeMode != CLIENT_ACKNOWLEDGE;
+        return !inTransaction() && acknowledgeMode != CLIENT_ACKNOWLEDGE;
+    }
+
+    /**
+     * Whether a receive of this session has the broker settle the delivery as it makes it: when
+     * the session will never answer for it. The session of a distributed transaction may, by
+     * the time the message comes: it asks for nothing of the kind, and {@link #delivered} decides.
+     */
+    boolean settlesOnDelivery() {
+        return !distributed && automaticallyAcknowledged();
     }
 
     /**
@@ -305,6 +380,7 @@ public final class TassisSession implements QueueSession, TopicSession {
         if (!transacted) {
             throw new IllegalStateException("commit() on a session that is not transacted");
         }
+        notDistributed("commit");
         awaitCompletions("commit");
         work.lock();
         try {
@@ -335,6 +411,7 @@ public final class TassisSession implements QueueSession, TopicSession {
         if (!transacted) {
             throw new IllegalStateException("rollback() on a session that is not transacted");
         }
+        notDistributed("rollback");
         awaitCompletions("rollback");
         work.lock();
         try {
@@ -343,6 +420,14 @@ public final class TassisSession implements QueueSession, TopicSession {
             giveBackUnsettled();
         } finally {
             work.unlock();
+        }
+    }
+
+    /** The outcome of a distributed transaction is its transaction manager's to decide (XASession). */
+    private void notDistributed(String method) throws TransactionInProgressException {
+        if (distributed) {
+            throw new TransactionInProgressException(method + "() on the session of a distributed transaction:"
+                    + " its transaction manager decides, through the XAResource");
         }
     }
 
@@ -406,6 +491,7 @@ public final class TassisSession implements QueueSession, TopicSession {
             // The transaction in progress is rolled back, and closing acknowledges nothing (§6.1.8).
             uncommittedSends.clear();
             giveBackUnsettled();
+            abandonBranches();
         } finally {
             work.unlock();
         }

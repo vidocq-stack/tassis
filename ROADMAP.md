@@ -15,7 +15,7 @@
 | Authentication | A user registry on each broker, administered with `TassisBroker` (M11.1). A broker is open until a first user is declared, then secured for good. No authorization: every user has the same rights. |
 | Persistence | **In-memory, by decision** (2026-10-10): messages live in the broker's memory, in `Broker.Storage`, and the broker writes nothing to the file system. No store SPI exists. The journal that M10 planned is abandoned. |
 | Integrations | **CDI through Vauban** only (`JMSContext` injection, M9). |
-| Transactions | **Local transactions** in `tassis-core` (M3). **XA and JTA** through `mansart-transactions` are a later milestone (M13), outside `tassis-core`'s dependencies. |
+| Transactions | **Local transactions** in `tassis-core` (M3). **XA** for the broker of the JVM in `tassis-core` too (M13-1), which needs only the JDK module `java.transaction.xa`. **JTA enlistment** is M13-2, outside `tassis-core`, on the `jakarta.transaction` API alone. |
 | Out of scope | A `vidocq` runtime extension, CDI message listeners (MDB substitute), persistence on the file system. Not on this roadmap. |
 | Zero third-party dependency | `tassis-core` compiles against `jakarta.jms-api` only. |
 | Virtual threads | No `synchronized` around blocking calls, no `ThreadLocal`. Session delivery runs on virtual threads. |
@@ -1334,37 +1334,82 @@ Large bodies go 11 to 19 % faster through the network and 51 % faster in the JVM
 Local transactions are M3. This milestone lets a Tassis session take part in a transaction it
 does not coordinate itself, typically a message and a database row committed together.
 
-- [ ] The XA interfaces of chapter 11: `XAConnectionFactory`, `XAConnection`, `XASession`,
-      `XAJMSContext`, and their legacy queue and topic variants
-- [ ] An `XAResource` over the broker: one transaction branch per `Xid`, `start` / `end` with
-      suspend and resume, `prepare`, one-phase and two-phase `commit`, `rollback`, `forget`,
-      `isSameRM`, transaction timeout
-- [ ] Prepared branches: the sends and the consumed messages of a prepared branch are held by the
-      broker, neither visible nor redelivered, until the coordinator decides
-- [ ] `XAResource.recover`: the prepared branches the broker holds. They are in memory like
-      everything else (see M10), so a branch does not survive the JVM of the broker
-- [ ] JTA enlistment with `mansart-transactions`: a session created inside a transaction enlists
-      itself, so `@Transactional` and `UserTransaction` cover its sends and receives; §12.3 for the
-      session parameters that are then ignored
+Cut on 2026-10-13 in two slices: M13-1 delivers the XA resource and proves it with a
+coordinator written for the tests; M13-2 enlists it in Jakarta Transactions.
+
+Settled on 2026-10-13:
+
+- **The broker of the JVM first.** AMQP 1.0 has no `prepare` (see M11.3), so XA through the
+  network would be an extension only Tassis understands at both ends. It is not decided, and
+  has no slice: the factory of a broker of the network refuses.
+- **The JTA part depends on the `jakarta.transaction` API alone**, `provided`, and receives its
+  `TransactionManager` from CDI. A brick never depends on the implementation of another
+  (workspace `AGENTS.md`): `mansart-transactions` is a test dependency, the proof, and the
+  working name `tassis-transactions-mansart` is dropped.
+- **What `mansart-transactions` offers** (its `main` of 2026-10-13, corrected from what this
+  roadmap said): two-phase commit with a recovery log, one branch per enlisted resource, no
+  call to `isSameRM`, and a JDBC connection as a single-phase "last resource" committed first.
+  A Tassis branch beside one database is therefore prepared, then committed after the
+  database: atomic, short of the loss of the broker's JVM.
+
+#### M13-1 — XA on the broker of the JVM ✅
+
+- [x] The XA interfaces of chapter 11: `TassisConnectionFactory` is an `XAConnectionFactory`,
+      `XAQueueConnectionFactory` and `XATopicConnectionFactory`; `XAConnection`, `XASession`,
+      `XAJMSContext` and their queue and topic variants. The XA classes extend the ordinary
+      ones and add the accessors only.
+- [x] An `XAResource` (`TassisXAResource`): one branch per `Xid`, `start` (new, join, resume)
+      and `end` (success, failure, suspend), `prepare`, one-phase and two-phase `commit`,
+      `rollback`, `forget`, `isSameRM`, transaction timeout, XA error codes.
+- [x] Prepared branches, held by the broker (`Broker.prepared`): neither visible nor
+      redelivered, whatever becomes of the session and of the connection that prepared them.
+      Four requests added to `BrokerConnection`: `prepare`, `commitPrepared`,
+      `rollbackPrepared`, `preparedBranches`.
+- [x] `XAResource.recover`: the prepared branches of the broker, from any XA session of it.
+
+**Proof:** `DistributedTransactionTest`, 31 scenarios: both outcomes in one and in two phases,
+a rollback vote, suspension and resumption, a branch joined again, the timeout, the error
+codes, a connection closed before and after `prepare`, a receive that waits while its session
+joins or leaves a branch, two brokers under one coordinator, and **a coordinator that fails
+between `prepare` and `commit`** and finishes after `recover`. `DistributedHello`, in
+`tassis-examples`, is the same on the module path.
+
+**State on 2026-10-13: done.** `./mvnw clean install` green; official TCK 903 / 903 in the JVM
+and through the network; `-Pinterop` and `-Pbench` green; the Antora component builds without
+a warning. Both required reviews changed the code: the module descriptor (`requires
+transitive`), and two defects of concurrency, each with its scenario: a receive that waited
+while its session joined or left a branch could leave its message outside every transaction,
+and a prepared branch could not be committed through a closed connection. An ordinary session
+pays nothing for it (`BENCH.md`, BENCH-20261013-02).
+
+**Limits:**
+
+- **A prepared branch is lost with the JVM of the broker**, like the messages (M10). Two-phase
+  commit protects against the failure of the other resources and of the coordinator, not
+  against the loss of the broker. Stated in the `usage` and `reference` pages.
+- **Not through the network, not through the pool.**
+- **Each session is a resource manager of its own**: `isSameRM` is true for the resource
+  itself only, so one transaction on two sessions is two branches.
+- **Outside a branch an XA session sends at once and acknowledges what it receives.**
+- **A message for a temporary destination deleted after `prepare` is dropped at the commit.**
+- **`tassis-core` requires `java.transaction.xa`**, a module of the JDK, transitively: its
+  types are in what the connection factory gives a transaction manager.
+- **A branch that timed out while its session still works for it** is undone at the deadline,
+  but what the session does for it afterwards is held until the transaction manager rolls it
+  back or the session closes.
+
+#### M13-2 — JTA enlistment, and the injected context in a transaction
+
+- [ ] JTA enlistment: a session created inside a transaction enlists its `XAResource` with the
+      `TransactionManager`, so `@Transactional` and `UserTransaction` cover its sends and
+      receives; §12.3 for the session parameters that are then ignored
 - [ ] `JMSContext` injection (M9) inside a transaction: the `@TransactionScoped` context of §12.4.4
+- [ ] The proof with `mansart-transactions` and a database: a message and a row committed
+      together, and rolled back together
 
-**Depends on:** M9 for the injected context. With the broker in memory by decision (M10), a
-prepared branch is lost with the JVM: two-phase commit then protects against the failure of the
-other resources and of the coordinator's decision, not against the loss of the broker's JVM. To
-be stated plainly in the documentation of this milestone.
-
-**Not covered by the TCK**: `core` and `core20` have no XA test (spike 2). Proven by our own
-tests, including a coordinator that fails between `prepare` and `commit`.
-
-To settle when the milestone opens:
-
-- **Where the JTA part lives.** `tassis-core` only needs `java.transaction.xa`, which is in the
-  JDK. Enlistment needs `jakarta.transaction` and `mansart-transactions`, so it goes in a module
-  of its own (working name `tassis-transactions-mansart`), which `tassis-core` never requires.
-- **What `mansart-transactions` offers by then.** Today it is local-only: one-phase commit, with
-  two-phase commit and recovery announced as later work. Until it has them, a transaction that
-  spans Tassis and a database is not atomic, and this milestone delivers the `XAResource` and
-  one-phase enlistment only.
+**Depends on:** M9 for the injected context, M13-1 for the resource. To be opened in plan mode:
+where the enlistment lives (a module of its own, or `tassis-cdi-vauban`), and how an XA
+connection is obtained where the injected contexts take theirs from a pool.
 
 ## Known risks
 
@@ -1375,9 +1420,9 @@ To settle when the milestone opens:
   keep correct, and its JMS mapping rests on conventions rather than on a standard: those of
   Apache Qpid JMS, which each broker follows more or less. Interoperability is tested against
   real third-party peers, in both directions.
-- **XA over the network** (M13) has no standard to rest on: AMQP 1.0 leaves distributed
-  transactions unspecified.
+- **XA over the network** has no standard to rest on: AMQP 1.0 leaves distributed
+  transactions unspecified. M13 delivers XA for the broker of the JVM only.
 - **No JNDI in Vidocq**: `@JMSConnectionFactoryDefinition` / `@JMSDestinationDefinition` are
   Jakarta EE resource definitions and stay unimplemented unless a milestone is opened for them.
 - **`requires static transitive java.transaction.xa`** in the API module: the XA types are
-  visible at compile time although Tassis does not implement them before M13.
+  visible at compile time. Since M13-1 `tassis-core` requires that JDK module itself.

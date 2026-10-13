@@ -100,8 +100,10 @@ a milestone.
 5. **No `synchronized` around blocking calls, no `ThreadLocal`** — virtual threads first.
 6. **Out of scope by decision** (see ROADMAP): a `vidocq` runtime extension, CDI message
    listeners, and **any persistence on the file system**: the broker is entirely in memory
-   (M10 is abandoned). Do not start on them without a roadmap change. XA and JTA are ROADMAP
-   M13, and stay out of `tassis-core`'s dependencies.
+   (M10 is abandoned). Do not start on them without a roadmap change. XA (ROADMAP M13-1) is
+   in `tassis-core`, which needs only the JDK module `java.transaction.xa` for it; JTA
+   (M13-2) stays out of `tassis-core`'s dependencies, and depends on the `jakarta.transaction`
+   API alone, never on a transaction manager.
    **Authorization** is out of scope too: a broker authenticates (M11.1) and gives every user
    the same rights.
 7. **JUnit 6** (`org.junit:junit-bom`, managed by `vidocq-parent`) for all tests — no Mockito;
@@ -167,6 +169,38 @@ afterwards: do not make removing the last user reopen it.
 
 `TassisSession.work` guards the session's unsettled deliveries and uncommitted sends; the only
 lock order is `work`, then the broker lock.
+
+## Distributed transactions (`TassisXAResource`, `Broker.prepared`)
+
+XA is for the broker of the JVM (ROADMAP M13-1); the factory of a broker of the network refuses.
+`TassisXASession`, `TassisXAConnection` and `TassisXAContext` extend the ordinary classes and
+add nothing but the XA accessors: **the behaviour is in `TassisSession`** (a `distributed`
+session buffers only while it is `inBranch`) and in `TassisXAResource`. Rules:
+
+- **A branch that is not prepared is the client's; a prepared branch is the broker's.**
+  `BrokerConnection.prepare` moves the deliveries out of `LocalConnection.unsettled` into
+  `Broker.prepared`, and from then on the branch is known by its name only: `commitPrepared`,
+  `rollbackPrepared` and `preparedBranches` work from any connection, the first two even from
+  a closed one. Never make a prepared branch depend on the session or the connection that
+  prepared it.
+- **`commitPrepared` cannot fail**: whatever could make a commit fail is checked by `prepare`.
+  A new reason for a commit to fail gets its check there.
+- **The session's two lists are the work of the branch it is associated with**
+  (`associate`, `dissociate`); the resource keeps the lists of the other branches. Everything
+  in `TassisXAResource` is under the session's `work` lock, the timeout thread included.
+- **Whether a message belongs to a branch is decided when it arrives, under `work`**
+  (`TassisSession.delivered`), never when the receive starts: a receive may wait while the
+  transaction manager changes the association. So the session of a distributed transaction
+  never has the broker settle on delivery (`settlesOnDelivery`), and a caller that needs
+  `automaticallyAcknowledged()` twice reads it once.
+- **A branch that timed out stays in the table**, undone and marked: the transaction manager
+  must be told, and what the session does for it afterwards must wait for the rollback, never
+  be sent as if there were no transaction.
+- **`isSameRM` is true for the resource itself only.** Sharing a branch between sessions would
+  put the unprepared branch on the broker's side: a roadmap change, not a fix.
+- The answers to a transaction manager are XA error codes: a new refusal picks its code from
+  the XA specification, and gets its line in `DistributedTransactionTest`, the only proof
+  there is (the TCK has no XA test).
 
 ## Threads and callbacks
 
@@ -323,7 +357,7 @@ Rules:
   construction. Do not pool or reset a `TassisConnection`.
 - **The logical close is `TassisConnection.recycle()`**, and it is the one place that says what
   a link must be rid of before it serves again: sessions shut, temporary destinations deleted,
-  delivery stopped. Anything a connection comes to own on its link later (ROADMAP M13) is
+  delivery stopped. Anything a connection comes to own on its link later is
   undone there, with a scenario in `TassisConnectionPoolTest` **and** in `NetworkPoolTest`.
 - **A link that cannot be made new is closed, not lent**: a client identifier was set or
   refused, it is lost (`BrokerConnection.isLost`, asked at the moment, since listeners are

@@ -118,7 +118,7 @@ final class TassisMessageConsumer implements QueueReceiver, TopicSubscriber, Ses
      * settles the delivery as it makes it. In the other modes the session answers for it.
      */
     private Message take(long timeoutNanos) throws JMSException {
-        return session.delivered(attachment.receive(timeoutNanos, session.automaticallyAcknowledged()));
+        return session.delivered(attachment.receive(timeoutNanos, session.settlesOnDelivery()));
     }
 
     /**
@@ -137,6 +137,8 @@ final class TassisMessageConsumer implements QueueReceiver, TopicSubscriber, Ses
             return null;
         }
         TassisMessage message = delivery.message();
+        // Read once: the session of a distributed transaction may join or leave a branch meanwhile.
+        boolean automatic = session.automaticallyAcknowledged();
         T body;
         try {
             if (message.getClass() == TassisMessage.class || message instanceof StreamMessage) {
@@ -148,14 +150,14 @@ final class TassisMessageConsumer implements QueueReceiver, TopicSubscriber, Ses
             }
         } catch (JMSException | RuntimeException | Error failure) {
             // Whatever went wrong, the delivery must end up somewhere.
-            if (session.automaticallyAcknowledged()) {
+            if (automatic) {
                 session.link().returnUndelivered(delivery);
             } else {
                 session.delivered(delivery);
             }
             throw failure;
         }
-        if (session.automaticallyAcknowledged()) {
+        if (automatic) {
             // Null if the connection was closed meanwhile: the message went back to its queue.
             return session.link().settle(delivery) ? body : null;
         }
