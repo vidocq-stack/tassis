@@ -265,6 +265,11 @@ final class TassisMessageConsumer implements QueueReceiver, TopicSubscriber, Ses
         closed = true;
         attachment.close();
         awaitDispatcher();
+        // A listener that removed itself has no dispatcher to wait for any more, and close must
+        // still not return before it has (§8.8).
+        if (!session.inOwnListener()) {
+            session.awaitListenerOf(this);
+        }
         session.forget(this);
     }
 }

@@ -105,6 +105,8 @@ public sealed class TassisSession implements QueueSession, TopicSession permits 
     private final Condition lookAgain = listeners.newCondition();
     // The thread currently inside a callback of this session, to refuse what callbacks may not do.
     private volatile Thread listenerThread;
+    // The consumer whose listener is running, kept even if that listener removes itself.
+    private volatile TassisMessageConsumer listeningConsumer;
     private volatile Thread completionThread;
 
     // Completion callbacks run one at a time, in send order, on a thread of their own (§7.3.8).
@@ -518,6 +520,17 @@ public sealed class TassisSession implements QueueSession, TopicSession permits 
         }
     }
 
+    /**
+     * Returns once the listener in progress for {@code consumer} has returned; at once if the
+     * running listener, if any, belongs to another consumer. Not to be called by a listener of
+     * this session.
+     */
+    void awaitListenerOf(TassisMessageConsumer consumer) {
+        if (listeningConsumer == consumer) {
+            awaitListenerInProgress();
+        }
+    }
+
     /** Returns once no listener of this session is running. */
     void awaitListenerInProgress() {
         listeners.lock();
@@ -546,6 +559,7 @@ public sealed class TassisSession implements QueueSession, TopicSession permits 
                 return;
             }
             listenerThread = Thread.currentThread();
+            listeningConsumer = consumer;
             try {
                 listener.onMessage(message);
                 if (automaticallyAcknowledged() && disown(delivery)) {
@@ -558,6 +572,7 @@ public sealed class TassisSession implements QueueSession, TopicSession permits 
                 listenerFailed(delivery, failure);
             } finally {
                 listenerThread = null;
+                listeningConsumer = null;
             }
         } finally {
             listeners.unlock();

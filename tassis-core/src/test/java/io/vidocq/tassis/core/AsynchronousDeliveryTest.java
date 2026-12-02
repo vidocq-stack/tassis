@@ -400,6 +400,41 @@ class AsynchronousDeliveryTest {
     }
 
     @Test
+    void closingTheConsumerWaitsForAListenerThatRemovedItself() throws Exception {
+        // MessageConsumer.close blocks until the listener in progress has completed (§8.8),
+        // even when that listener is no longer the listener of its consumer.
+        CountDownLatch inListener = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        MessageConsumer consumer = session.createConsumer(queue);
+        consumer.setMessageListener(message -> {
+            try {
+                consumer.setMessageListener(null);
+                inListener.countDown();
+                release.await();
+            } catch (JMSException | InterruptedException e) {
+                throw new AssertionError(e);
+            }
+        });
+        send(queue, "a");
+        assertTrue(inListener.await(SOON, TimeUnit.SECONDS));
+
+        CompletableFuture<Void> closing = CompletableFuture.runAsync(() -> {
+            try {
+                consumer.close();
+            } catch (JMSException e) {
+                throw new AssertionError(e);
+            }
+        });
+        try {
+            assertThrows(java.util.concurrent.TimeoutException.class,
+                    () -> closing.get(BRIEFLY, TimeUnit.MILLISECONDS), "close returned while the listener was running");
+        } finally {
+            release.countDown();
+        }
+        closing.get(SOON, TimeUnit.SECONDS);
+    }
+
+    @Test
     void removingTheListenerStopsAsynchronousDelivery() throws Exception {
         MessageConsumer consumer = session.createConsumer(queue);
         consumer.setMessageListener(message -> received.add(text(message)));

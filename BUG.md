@@ -18,9 +18,10 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
   found by the concurrency review of M11.2 (§6.2.15).
 - **Status**: **fixed** in M11.2: `TassisSession.shut()` waits for the listener in progress of
   the session before giving back what the session holds.
-- **Still open**: `MessageConsumer.close()` called from another thread in the same situation
-  returns without waiting for that listener (§8.8). The message is not given back, since the
-  session still answers for it, so nothing is lost or duplicated; only the wait is missing.
+- **Follow-up** (2026-12-02): `MessageConsumer.close()` called from another thread in the same
+  situation returned without waiting for that listener (§8.8). **Fixed**: the session records
+  the consumer whose listener is running, and the close of that consumer waits for it
+  (`AsynchronousDeliveryTest.closingTheConsumerWaitsForAListenerThatRemovedItself`).
 
 
 ## T-002 · 2026-10-12 · the server answered a client tens of milliseconds late
