@@ -60,6 +60,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -106,7 +107,7 @@ public sealed class TassisSession implements QueueSession, TopicSession permits 
     // The thread currently inside a callback of this session, to refuse what callbacks may not do.
     private volatile Thread listenerThread;
     // The consumer whose listener is running, kept even if that listener removes itself.
-    private volatile TassisMessageConsumer listeningConsumer;
+    private final AtomicReference<TassisMessageConsumer> listeningConsumer = new AtomicReference<>();
     private volatile Thread completionThread;
 
     // Completion callbacks run one at a time, in send order, on a thread of their own (§7.3.8).
@@ -526,7 +527,7 @@ public sealed class TassisSession implements QueueSession, TopicSession permits 
      * this session.
      */
     void awaitListenerOf(TassisMessageConsumer consumer) {
-        if (listeningConsumer == consumer) {
+        if (listeningConsumer.get() == consumer) {
             awaitListenerInProgress();
         }
     }
@@ -559,7 +560,7 @@ public sealed class TassisSession implements QueueSession, TopicSession permits 
                 return;
             }
             listenerThread = Thread.currentThread();
-            listeningConsumer = consumer;
+            listeningConsumer.set(consumer);
             try {
                 listener.onMessage(message);
                 if (automaticallyAcknowledged() && disown(delivery)) {
@@ -572,7 +573,7 @@ public sealed class TassisSession implements QueueSession, TopicSession permits 
                 listenerFailed(delivery, failure);
             } finally {
                 listenerThread = null;
-                listeningConsumer = null;
+                listeningConsumer.set(null);
             }
         } finally {
             listeners.unlock();
