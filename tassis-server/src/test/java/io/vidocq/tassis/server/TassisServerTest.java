@@ -86,6 +86,7 @@ class TassisServerTest {
 
     // The server announces ten seconds to open a connection: some slack for a busy machine.
     private static final long GIVEN_UP_WITHIN_NANOS = 15_000_000_000L;
+    private static final long UINT_MAX = 0xFFFF_FFFFL;
     private static final long SOON = 5_000;
     // How long the carriers of the virtual threads are kept busy: far longer than close() takes to return.
     private static final long BUSY_NANOS = 250_000_000L;
@@ -1431,6 +1432,65 @@ class TassisServerTest {
             // a frame whose body is no AMQP value
             wire.write(new byte[] {0, 0, 0, 9, 2, 0, 0, 0, (byte) 0x99});
             assertRefusedAfterAnOpen("amqp:decode-error", wire);
+        }
+    }
+
+    private static Attach sender(long handle, String address, long initialDeliveryCount) {
+        return new Attach("sender-" + handle, handle, false, null, null,
+                new Source(null, null, null, null, null, null, null, null, null, null, null),
+                new Target(address, null, null, null, null, null, null), null, null, initialDeliveryCount, null, null,
+                null, null);
+    }
+
+    /** §2.6.7: the delivery-count starts where the sender says and wraps at 2^32. */
+    @Test
+    void theDeliveryCountOfASendingLinkWraps() throws Exception {
+        try (Wire wire = connect().ready()) {
+            wire.send(sender(0, "q", UINT_MAX));
+            wire.expect(Attach.class);
+            assertEquals(UINT_MAX, wire.expect(Flow.class).deliveryCount());
+            wire.transfer(0, 0, text("across the wrap"));
+            assertInstanceOf(Accepted.class, wire.expect(Disposition.class).state());
+            wire.send(new Flow(0L, 1000L, 1L, 1000L, 0L, 0L, 0L, null, null, true, null));
+            assertEquals(0L, wire.expect(Flow.class).deliveryCount());
+        }
+    }
+
+    /** §2.5.6: transfer-ids are serial numbers that start where "begin" says. */
+    @Test
+    void theTransferIdOfASessionWraps() throws Exception {
+        try (Wire wire = connect()) {
+            wire.saslAnonymous();
+            wire.open("wrap");
+            wire.send(new Begin(null, UINT_MAX, 1000L, 1000L, null, null, null, null));
+            wire.expect(Begin.class);
+            wire.attachSender(0, "q");
+            wire.transfer(0, 0, text("across the wrap"));
+            assertInstanceOf(Accepted.class, wire.expect(Disposition.class).state());
+            wire.send(new Flow(0L, 1000L, 0L, 1000L, null, null, null, null, null, true, null));
+            assertEquals(0L, wire.expect(Flow.class).nextIncomingId());
+        }
+    }
+
+    /** §2.6.7: the largest credit there is, then a drain, twice. */
+    @Test
+    void aHugeCreditThatIsDrainedTwiceIsAnsweredTwice() throws Exception {
+        try (Wire wire = connect().ready()) {
+            wire.attachReceiver(0, "q");
+            wire.credit(0, 0, UINT_MAX, true);
+            assertEquals(UINT_MAX, wire.expect(Flow.class).deliveryCount());
+            wire.credit(0, UINT_MAX, 10, true);
+            assertEquals(9L, wire.expect(Flow.class).deliveryCount());
+        }
+    }
+
+    /** §2.6.7: credit is counted from the receiver's delivery-count, which may lag or wrap. */
+    @Test
+    void aHugeCreditIsEchoedAsAUint() throws Exception {
+        try (Wire wire = connect().ready()) {
+            wire.attachReceiver(0, "q");
+            wire.send(new Flow(0L, 1000L, 0L, 1000L, 0L, UINT_MAX, UINT_MAX, null, null, true, null));
+            wire.expect(Flow.class);
         }
     }
 }
