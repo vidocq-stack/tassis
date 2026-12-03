@@ -1224,6 +1224,43 @@ class TassisServerTest {
         }
     }
 
+    // ---- what a selector may cost (Jakarta Messaging 3.1 §3.8) ----------------------
+
+    private static Attach selecting(String name, String queue, String selector) {
+        Map<Symbol, Object> filter = new LinkedHashMap<>();
+        filter.put(Symbol.of("jms-selector"), new Described(ULong.of(0x0000468C00000004L), selector));
+        return new Attach(name, 0L, true, null, null,
+                new Source(queue, null, null, null, null, null, null, filter, null, null, null), NOWHERE, null, null,
+                null, null, null, null, null);
+    }
+
+    @Test
+    void aDeeplyNestedSelectorOfTheNetworkIsRefused() throws Exception {
+        String selector = "(".repeat(100_000) + "TRUE" + ")".repeat(100_000);
+        try (Wire wire = connect().ready()) {
+            assertEquals(Symbol.of("amqp:invalid-field"), refusal(wire, selecting("deep", "orders", selector)));
+        }
+    }
+
+    @Test
+    void aCostlySelectorDoesNotStallTheOtherClients() throws Exception {
+        AmqpMessage costly = new AmqpMessage(null, null, null, null,
+                new io.vidocq.tassis.amqp.internal.messaging.ApplicationProperties(Map.of("s", "a".repeat(200))),
+                List.of(new AmqpValue("body")), null);
+        try (Wire wire = connect().ready()) {
+            wire.send(selecting("costly", "hostile", "s LIKE '" + "%a".repeat(8) + "%b'"));
+            wire.expect(Attach.class);
+            wire.attachSender(1, "hostile");
+            wire.transfer(1, 0, costly);
+            awaitMessageCount("hostile", 1);
+
+            // another client, on another queue
+            Thread other = Thread.ofPlatform().daemon().start(() -> sendInVm("unrelated", "hello"));
+
+            assertTrue(other.join(java.time.Duration.ofSeconds(5)), "a send to another queue returns");
+        }
+    }
+
     // ---- the sockets ---------------------------------------------------------------
 
     // A server answers a client with small frames, one after the other. Left to the algorithm of

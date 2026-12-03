@@ -531,6 +531,7 @@ Tassis is a Java SE provider. It has no message-driven beans, and CDI message li
 
 === Other choices to be aware of
 
+* A selector may nest parentheses, `NOT` and signs 100 levels deep, and use 100 arithmetic operators: beyond that it is refused with `InvalidSelectorException`. The number of conditions joined by `AND` or `OR` is not limited.
 * `DUPS_OK_ACKNOWLEDGE` behaves exactly like `AUTO_ACKNOWLEDGE`.
 * `ObjectMessage` deserialises its body with a plain `ObjectInputStream`, without a deserialization filter.
 * A broker, once created, is never removed, and neither is a queue that is not temporary.

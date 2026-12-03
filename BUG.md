@@ -135,3 +135,43 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
   Present since M13-1. `mansart-transactions` only marks a transaction that times out, from
   what its `MansartTransaction.expire` does, so it is not concerned.
 - **Status**: open.
+
+
+## T-007 · 2026-12-03 · a deep or long selector overflows the stack
+
+- **Symptom**: `StackOverflowError` instead of `InvalidSelectorException` (Jakarta Messaging 3.1
+  §3.8). Through the network the reader thread of the connection dies of it: the server answers
+  the attach with a `close` instead of refusing the link. A long flat selector is accepted and
+  fails later, when it is evaluated: on a topic, `send` throws after the subscriptions served
+  before that one have received the message, so a send reported as failed is partly done, and a
+  durable subscription with such a selector makes every later publication fail.
+- **Minimal repro**: `SelectorBoundsTest` (parentheses, `NOT`, unary minus, 100 000 `OR`);
+  `TassisServerTest.aDeeplyNestedSelectorOfTheNetworkIsRefused`. Measured on a fresh virtual
+  thread (Temurin 25, Linux): 1 000 nested parentheses, about 2 000 characters, already
+  overflow. Partial publication seen once with a probe, not kept in the build: two shared
+  durable subscriptions of a topic, the second with 32 000 `OR` terms.
+- **Cause**: `SelectorParser` is recursive and `Expression.evaluate` walks a tree as deep as the
+  selector is long; nothing bounds either. `AmqpConnection` and `Broker.deliver` do not expect
+  an `Error`.
+- **Status**: **fixed**: `SelectorParser` refuses more than 100 levels of nesting and more than
+  100 arithmetic operators; `AND` and `OR` hold the list of their operands, so a long list of
+  conditions is one level. The reason of a refusal quotes the
+  start of the selector only: quoting it whole did not fit in a frame, and the connection was
+  closed instead of the link being refused.
+
+
+## T-008 · 2026-12-03 · a `LIKE` pattern with several `%` can stop the whole broker
+
+- **Symptom**: one evaluation takes seconds to minutes, under the lock of the broker: a client of
+  another queue cannot send in the meantime. A network client needs no more than one receiving
+  link with a selector and one message.
+- **Minimal repro**:
+  `SelectorBoundsTest.aPatternWithManyWildcardsIsEvaluatedInABoundedTime`;
+  `TassisServerTest.aCostlySelectorDoesNotStallTheOtherClients`. Pattern `'%a%a…%b'` against a
+  string of `a`: 6 `%` and 200 characters took 6 s, 8 `%` and 100 characters 47 s (one run of a
+  probe, WSL2, 16 processors; orders of magnitude, not a benchmark).
+- **Cause**: `SelectorParser.likePattern` turns `%` into `.*` of a backtracking `java.util.regex`
+  pattern, and selectors are evaluated under the broker lock.
+- **Status**: **fixed**: `LikePattern` replaces the regular expression; it only ever goes back to
+  the last `%`. A pattern and a value that are both very long still cost the product of their
+  lengths under the lock of the broker.

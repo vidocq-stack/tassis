@@ -21,8 +21,8 @@ package io.vidocq.tassis.core.internal.selector;
 
 import io.vidocq.tassis.core.internal.message.TassisMessage;
 import jakarta.jms.DeliveryMode;
+import java.util.List;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
  * A node of a parsed selector. Evaluating it against a message yields a
@@ -106,16 +106,21 @@ sealed interface Expression {
         }
     }
 
-    record And(Expression left, Expression right) implements Expression {
+    record And(List<Expression> operands) implements Expression {
 
         @Override
         public Object evaluate(TassisMessage message, int deliveryCount) {
-            Boolean l = condition(left.evaluate(message, deliveryCount));
-            Boolean r = condition(right.evaluate(message, deliveryCount));
-            if (Boolean.FALSE.equals(l) || Boolean.FALSE.equals(r)) {
-                return false;
+            Boolean result = Boolean.TRUE;
+            for (Expression operand : operands) {
+                Boolean value = condition(operand.evaluate(message, deliveryCount));
+                if (Boolean.FALSE.equals(value)) {
+                    return Boolean.FALSE;
+                }
+                if (value == null) {
+                    result = null;
+                }
             }
-            return l == null || r == null ? null : Boolean.TRUE;
+            return result;
         }
 
         @Override
@@ -124,16 +129,21 @@ sealed interface Expression {
         }
     }
 
-    record Or(Expression left, Expression right) implements Expression {
+    record Or(List<Expression> operands) implements Expression {
 
         @Override
         public Object evaluate(TassisMessage message, int deliveryCount) {
-            Boolean l = condition(left.evaluate(message, deliveryCount));
-            Boolean r = condition(right.evaluate(message, deliveryCount));
-            if (Boolean.TRUE.equals(l) || Boolean.TRUE.equals(r)) {
-                return true;
+            Boolean result = Boolean.FALSE;
+            for (Expression operand : operands) {
+                Boolean value = condition(operand.evaluate(message, deliveryCount));
+                if (Boolean.TRUE.equals(value)) {
+                    return Boolean.TRUE;
+                }
+                if (value == null) {
+                    result = null;
+                }
             }
-            return l == null || r == null ? null : Boolean.FALSE;
+            return result;
         }
 
         @Override
@@ -264,12 +274,12 @@ sealed interface Expression {
     }
 
     /** {@code identifier [NOT] LIKE pattern}: unknown unless the identifier has a string value. */
-    record Like(Identifier identifier, Pattern pattern, boolean negated) implements Expression {
+    record Like(Identifier identifier, LikePattern pattern, boolean negated) implements Expression {
 
         @Override
         public Object evaluate(TassisMessage message, int deliveryCount) {
             return identifier.evaluate(message, deliveryCount) instanceof String value
-                    ? pattern.matcher(value).matches() != negated
+                    ? pattern.matches(value) != negated
                     : null;
         }
 

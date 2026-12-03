@@ -34,10 +34,12 @@ import io.vidocq.tassis.core.internal.selector.Expression.Not;
 import io.vidocq.tassis.core.internal.selector.Expression.Operator;
 import io.vidocq.tassis.core.internal.selector.Expression.Or;
 import jakarta.jms.InvalidSelectorException;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
  * Hand-written lexer and recursive-descent parser for the selector syntax of
@@ -57,6 +59,11 @@ import java.util.regex.Pattern;
  * unary      := ('+' | '-') unary | primary
  * primary    := literal | identifier | '(' condition ')'
  * </pre>
+ *
+ * <p>The parser and the evaluation of the tree are recursive, and a selector may come from
+ * anyone who can connect: what makes either go deeper is bounded ({@link #MAX_NESTING},
+ * {@link #MAX_ARITHMETIC}). Conditions side by side under {@code AND} or {@code OR} make one
+ * node, however many they are.
  */
 final class SelectorParser {
 
@@ -84,8 +91,19 @@ final class SelectorParser {
     private static final Set<String> HEADER_FIELDS = Set.of("JMSDeliveryMode", "JMSPriority", "JMSMessageID",
             "JMSTimestamp", "JMSCorrelationID", "JMSType");
 
+    /** How many parentheses, {@code NOT} and signs may enclose one another. */
+    private static final int MAX_NESTING = 100;
+
+    /** How many arithmetic operators a selector may have: a chain of them is as deep as it is long. */
+    private static final int MAX_ARITHMETIC = 100;
+
+    /** How much of a selector the reason of a refusal quotes. */
+    private static final int MAX_QUOTED = 200;
+
     private final String selector;
     private int position;
+    private int nesting;
+    private int arithmeticOperators;
     private Token token;
     private boolean referencesDeliveryCount;
 
@@ -97,7 +115,7 @@ final class SelectorParser {
         advance();
         Expression condition = condition();
         if (token.type != Type.END) {
-            throw invalid("unexpected '" + token.text + "'", token.position);
+            throw invalid("unexpected '" + quotable(token.text) + "'", token.position);
         }
         return conditional(condition);
     }
@@ -111,26 +129,51 @@ final class SelectorParser {
 
     /** Also what parentheses enclose, which is why it may turn out to be an arithmetic expression. */
     private Expression condition() throws InvalidSelectorException {
-        Expression left = conjunction();
-        while (accept(Type.KEYWORD, "OR")) {
-            left = new Or(conditional(left), conditional(conjunction()));
+        Expression first = conjunction();
+        if (!token.is(Type.KEYWORD, "OR")) {
+            return first;
         }
-        return left;
+        List<Expression> operands = new ArrayList<>();
+        operands.add(conditional(first));
+        while (accept(Type.KEYWORD, "OR")) {
+            operands.add(conditional(conjunction()));
+        }
+        return new Or(operands);
     }
 
     private Expression conjunction() throws InvalidSelectorException {
-        Expression left = negation();
-        while (accept(Type.KEYWORD, "AND")) {
-            left = new And(conditional(left), conditional(negation()));
+        Expression first = negation();
+        if (!token.is(Type.KEYWORD, "AND")) {
+            return first;
         }
-        return left;
+        List<Expression> operands = new ArrayList<>();
+        operands.add(conditional(first));
+        while (accept(Type.KEYWORD, "AND")) {
+            operands.add(conditional(negation()));
+        }
+        return new And(operands);
     }
 
     private Expression negation() throws InvalidSelectorException {
         if (accept(Type.KEYWORD, "NOT")) {
-            return new Not(conditional(negation()));
+            enter();
+            Expression negated = new Not(conditional(negation()));
+            nesting--;
+            return negated;
         }
         return predicate();
+    }
+
+    private void enter() throws InvalidSelectorException {
+        if (++nesting > MAX_NESTING) {
+            throw invalid("more than " + MAX_NESTING + " levels of nesting", token.position);
+        }
+    }
+
+    private void countArithmetic() throws InvalidSelectorException {
+        if (++arithmeticOperators > MAX_ARITHMETIC) {
+            throw invalid("more than " + MAX_ARITHMETIC + " arithmetic operators", token.position);
+        }
     }
 
     private Expression predicate() throws InvalidSelectorException {
@@ -164,39 +207,49 @@ final class SelectorParser {
             arithmetic(left);
             // "a BETWEEN x AND y" is "a >= x AND a <= y", and its negation "a < x OR a > y".
             return negated
-                    ? new Or(comparison(Comparator.LESS, left, low), comparison(Comparator.GREATER, left, high))
-                    : new And(comparison(Comparator.GREATER_OR_EQUAL, left, low),
-                            comparison(Comparator.LESS_OR_EQUAL, left, high));
+                    ? new Or(List.of(comparison(Comparator.LESS, left, low), comparison(Comparator.GREATER, left, high)))
+                    : new And(List.of(comparison(Comparator.GREATER_OR_EQUAL, left, low),
+                            comparison(Comparator.LESS_OR_EQUAL, left, high)));
         }
         if (accept(Type.KEYWORD, "IN")) {
-            Identifier identifier = identifier(left, "IN");
-            expect(Type.SYMBOL, "(");
-            Set<String> values = new HashSet<>();
-            do {
-                values.add(string());
-            } while (accept(Type.SYMBOL, ","));
-            expect(Type.SYMBOL, ")");
-            return new In(identifier, values, negated);
+            return in(left, negated);
         }
         if (accept(Type.KEYWORD, "LIKE")) {
-            Identifier identifier = identifier(left, "LIKE");
-            int patternPosition = token.position;
-            String pattern = string();
-            Character escape = null;
-            if (accept(Type.KEYWORD, "ESCAPE")) {
-                int escapePosition = token.position;
-                String escapeText = string();
-                if (escapeText.length() != 1) {
-                    throw invalid("the escape character must be a single character", escapePosition);
-                }
-                escape = escapeText.charAt(0);
-            }
-            return new Like(identifier, likePattern(pattern, escape, patternPosition), negated);
+            return like(left, negated);
         }
         if (negated) {
             throw invalid("NOT must be followed by BETWEEN, IN or LIKE here", start);
         }
         return left;
+    }
+
+    /** What follows {@code [NOT] IN}. */
+    private Expression in(Expression left, boolean negated) throws InvalidSelectorException {
+        Identifier identifier = identifier(left, "IN");
+        expect(Type.SYMBOL, "(");
+        Set<String> values = new HashSet<>();
+        do {
+            values.add(string());
+        } while (accept(Type.SYMBOL, ","));
+        expect(Type.SYMBOL, ")");
+        return new In(identifier, values, negated);
+    }
+
+    /** What follows {@code [NOT] LIKE}. */
+    private Expression like(Expression left, boolean negated) throws InvalidSelectorException {
+        Identifier identifier = identifier(left, "LIKE");
+        int patternPosition = token.position;
+        String pattern = string();
+        Character escape = null;
+        if (accept(Type.KEYWORD, "ESCAPE")) {
+            int escapePosition = token.position;
+            String escapeText = string();
+            if (escapeText.length() != 1) {
+                throw invalid("the escape character must be a single character", escapePosition);
+            }
+            escape = escapeText.charAt(0);
+        }
+        return new Like(identifier, likePattern(pattern, escape, patternPosition), negated);
     }
 
     /**
@@ -224,6 +277,7 @@ final class SelectorParser {
         Expression left = product();
         while (token.is(Type.SYMBOL, "+") || token.is(Type.SYMBOL, "-")) {
             Operator operator = token.text.equals("+") ? Operator.ADD : Operator.SUBTRACT;
+            countArithmetic();
             advance();
             left = new Arithmetic(operator, arithmetic(left), arithmetic(product()));
         }
@@ -234,6 +288,7 @@ final class SelectorParser {
         Expression left = unary();
         while (token.is(Type.SYMBOL, "*") || token.is(Type.SYMBOL, "/")) {
             Operator operator = token.text.equals("*") ? Operator.MULTIPLY : Operator.DIVIDE;
+            countArithmetic();
             advance();
             left = new Arithmetic(operator, arithmetic(left), arithmetic(unary()));
         }
@@ -242,7 +297,10 @@ final class SelectorParser {
 
     private Expression unary() throws InvalidSelectorException {
         if (accept(Type.SYMBOL, "+")) {
-            return arithmetic(unary());
+            enter();
+            Expression operand = arithmetic(unary());
+            nesting--;
+            return operand;
         }
         if (accept(Type.SYMBOL, "-")) {
             // The sign belongs to a literal that follows it: -9223372036854775808 has no positive half.
@@ -251,13 +309,23 @@ final class SelectorParser {
                 advance();
                 return literal;
             }
-            return new Negate(arithmetic(unary()));
+            enter();
+            Expression negated = new Negate(arithmetic(unary()));
+            nesting--;
+            return negated;
         }
         return primary();
     }
 
     private Expression primary() throws InvalidSelectorException {
         Token current = token;
+        if (accept(Type.SYMBOL, "(")) {
+            enter();
+            Expression inner = condition();
+            expect(Type.SYMBOL, ")");
+            nesting--;
+            return inner;
+        }
         switch (current.type) {
             case NUMBER -> {
                 advance();
@@ -272,7 +340,7 @@ final class SelectorParser {
                 // A JMS-prefixed name is a header field unless it is a JMSX or JMS_ property.
                 if (current.text.startsWith("JMS") && !current.text.startsWith("JMSX")
                         && !current.text.startsWith("JMS_") && !HEADER_FIELDS.contains(current.text)) {
-                    throw invalid("header field " + current.text + " cannot be used in a selector",
+                    throw invalid("header field " + quotable(current.text) + " cannot be used in a selector",
                             current.position);
                 }
                 referencesDeliveryCount |= current.text.equals(Identifier.DELIVERY_COUNT);
@@ -284,17 +352,10 @@ final class SelectorParser {
                     return new Literal(current.text.equals("TRUE"), Kind.BOOLEAN);
                 }
             }
-            case SYMBOL -> {
-                if (accept(Type.SYMBOL, "(")) {
-                    Expression inner = condition();
-                    expect(Type.SYMBOL, ")");
-                    return inner;
-                }
-            }
             default -> {
             }
         }
-        throw invalid(current.type == Type.END ? "the selector ends too soon" : "unexpected '" + current.text + "'",
+        throw invalid(current.type == Type.END ? "the selector ends too soon" : "unexpected '" + quotable(current.text) + "'",
                 current.position);
     }
 
@@ -345,7 +406,7 @@ final class SelectorParser {
             int radix = digits.length() > 1 && digits.startsWith("0") ? 8 : 10;
             return new Literal(Long.parseLong(sign + digits, radix), Kind.NUMBER);
         } catch (NumberFormatException e) {
-            throw invalid("'" + text + "' is not a number in the range of long or double", at);
+            throw invalid("'" + quotable(text) + "' is not a number in the range of long or double", at);
         }
     }
 
@@ -354,24 +415,27 @@ final class SelectorParser {
     }
 
     /** '%' is any sequence, '_' any one character, and the escape character quotes either. */
-    private Pattern likePattern(String pattern, Character escape, int at) throws InvalidSelectorException {
-        StringBuilder regex = new StringBuilder();
-        for (int i = 0; i < pattern.length(); i++) {
-            char c = pattern.charAt(i);
+    private LikePattern likePattern(String pattern, Character escape, int at) throws InvalidSelectorException {
+        int[] characters = pattern.codePoints().toArray();
+        int[] compiled = new int[characters.length];
+        int length = 0;
+        int next = 0;
+        while (next < characters.length) {
+            int c = characters[next++];
             if (escape != null && c == escape) {
-                if (++i == pattern.length()) {
+                if (next == characters.length) {
                     throw invalid("the pattern ends with its escape character", at);
                 }
-                regex.append(Pattern.quote(String.valueOf(pattern.charAt(i))));
+                compiled[length++] = characters[next++];
             } else if (c == '%') {
-                regex.append(".*");
+                compiled[length++] = LikePattern.ANY_SEQUENCE;
             } else if (c == '_') {
-                regex.append('.');
+                compiled[length++] = LikePattern.ANY_CHARACTER;
             } else {
-                regex.append(Pattern.quote(String.valueOf(c)));
+                compiled[length++] = c;
             }
         }
-        return Pattern.compile(regex.toString(), Pattern.DOTALL);
+        return new LikePattern(Arrays.copyOf(compiled, length));
     }
 
     private boolean accept(Type type, String text) throws InvalidSelectorException {
@@ -388,8 +452,13 @@ final class SelectorParser {
         }
     }
 
+    /** A long selector is not quoted whole: the reason of a refusal has to fit in a frame. */
+    private static String quotable(String text) {
+        return text.length() <= MAX_QUOTED ? text : text.substring(0, MAX_QUOTED) + "...";
+    }
+
     private InvalidSelectorException invalid(String reason, int at) {
-        return new InvalidSelectorException("invalid selector \"" + selector + "\": " + reason
+        return new InvalidSelectorException("invalid selector \"" + quotable(selector) + "\": " + reason
                 + (at > 0 ? " at position " + at : ""));
     }
 
