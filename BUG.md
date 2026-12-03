@@ -249,9 +249,9 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 ## T-020 · 2026-12-03 · a client that trickles octets is never given up during the opening
 
 - **Symptom**: a client that sends one octet every 2.5 s is still connected after 15 s, in clear and over TLS, although the reference page gives 10 s to authenticate and open a connection.
-- **Minimal repro**: `HostileLoadTest.aClientThatTricklesItsOpeningInClearIsGivenUp`, `HostileLoadTest.aClientThatTricklesItsTlsHandshakeIsGivenUp`.
-- **Cause hypothesis**: `Limits.HANDSHAKE_TIME_OUT` is the read time-out of the socket (`AmqpConnection.read`), so it bounds each read, not the whole opening. Already noted in `tasks/todo.md` (2026-10-11).
-- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+- **Minimal repro**: `TassisServerTest.aClientThatTricklesItsOpeningInClearIsGivenUp`, `TassisServerTest.aClientThatTricklesItsTlsHandshakeIsGivenUp`.
+- **Cause**: `Limits.HANDSHAKE_TIME_OUT` was the read time-out of the socket (`AmqpConnection.read`), so it bounded each read, not the whole opening.
+- **Status**: **fixed**: `AmqpConnection` gives the opening one deadline, counted from the accept and held by a virtual thread, which closes the TCP socket (`abort`) if the connection is not open by then, in clear and over TLS.
 
 
 ## T-021 · 2026-12-03 · unfinished messages are not bounded per connection

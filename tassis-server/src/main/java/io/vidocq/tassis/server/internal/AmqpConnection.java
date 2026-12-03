@@ -99,7 +99,8 @@ import java.util.function.Consumer;
  * each asks; it never writes to the socket, so it can never be held up by a client that does
  * not read. The <em>writer</em> writes the frames the others queue, in the order they were
  * queued, and a heartbeat when it has had nothing to write for a while. One <em>pump</em> per
- * link the client receives by takes messages from the broker ({@link OutgoingLink}).
+ * link the client receives by takes messages from the broker ({@link OutgoingLink}). A fourth one
+ * lives while the connection opens, and cuts it if that takes too long.
  *
  * <p>One lock guards the sessions, the links and their credit. It is taken before the broker's
  * own lock, never after, and is never held while waiting for the broker or for the socket.
@@ -139,6 +140,8 @@ public final class AmqpConnection {
     private volatile Thread writer;
     // Counted down once the connection has given back to the broker what it held.
     private final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+    // Counted down once the opening is over, whether the connection is open or ending.
+    private final java.util.concurrent.CountDownLatch opening = new java.util.concurrent.CountDownLatch(1);
     // What waits to be written, in octets: the measure of a client that does not read.
     private final java.util.concurrent.atomic.AtomicLong pending = new java.util.concurrent.atomic.AtomicLong();
 
@@ -153,11 +156,29 @@ public final class AmqpConnection {
         this.onEnd = onEnd;
     }
 
-    /** Starts serving the client. */
+    /** Starts serving the client, which was just accepted: the time it has to open the connection runs. */
     public void start() {
         String peer = String.valueOf(socket.getRemoteSocketAddress());
         writer = Thread.ofVirtual().name("tassis-amqp-writer-" + peer).start(this::write);
         Thread.ofVirtual().name("tassis-amqp-reader-" + peer).start(this::read);
+        Thread.ofVirtual().name("tassis-amqp-opening-" + peer).start(this::limitOpening);
+    }
+
+    /**
+     * Cuts the connection if it is not open in time. A time-out on the reads would not do: it
+     * starts again with each of them, so a client that sends an octet now and then, of a header or
+     * of a TLS handshake, would never be given up.
+     */
+    private void limitOpening() {
+        try {
+            if (!opening.await(Limits.HANDSHAKE_TIME_OUT, TimeUnit.MILLISECONDS)) {
+                LOG.log(System.Logger.Level.DEBUG, "a client did not open its connection in time");
+                abort();
+            }
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+            abort();
+        }
     }
 
     /**
@@ -172,7 +193,10 @@ public final class AmqpConnection {
         }
     }
 
-    /** Ends the connection at once, without the exchange of close frames: the server is stopping. */
+    /**
+     * Ends the connection at once, without the exchange of close frames: the server is stopping,
+     * or the client is given up.
+     */
     public void abort() {
         try {
             // The TCP socket first: a writer the client holds up fails at once, where the close
@@ -252,10 +276,10 @@ public final class AmqpConnection {
             // Not closed here: closing it closes the socket, and the writer still has the last
             // frames to send. The writer closes the socket when it is done.
             InputStream in = socket.getInputStream();
-            socket.setSoTimeout(Limits.HANDSHAKE_TIME_OUT);
             if (!handshake(in)) {
                 return;
             }
+            opening.countDown();
             socket.setSoTimeout(2 * Limits.IDLE_TIME_OUT);
             while (true) {
                 Frame frame = readFrame(in, Limits.MAX_FRAME_SIZE);
@@ -288,6 +312,8 @@ public final class AmqpConnection {
      * if it is still there, and lets the writer finish.
      */
     private void end(AmqpError why) {
+        // The last words have a time of their own, below.
+        opening.countDown();
         try {
             List<OutgoingLink> pumps = new ArrayList<>();
             lock.lock();

@@ -46,7 +46,7 @@ final class Limits {
      */
     static final int IDLE_TIME_OUT = 60_000;
 
-    /** How long a client has to authenticate and open the connection, in milliseconds. */
+    /** How long a client has, from the accept, to authenticate and open the connection, in milliseconds. */
     static final int HANDSHAKE_TIME_OUT = 10_000;
 
     /** How long the server waits for a client to read the last frames it is sent, in milliseconds. */

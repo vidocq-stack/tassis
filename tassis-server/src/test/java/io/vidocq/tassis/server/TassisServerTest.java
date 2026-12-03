@@ -1308,9 +1308,9 @@ class TassisServerTest {
                     if (socket.getInputStream().read() < 0) {
                         return true;
                     }
-                } catch (SocketTimeoutException stillThere) {
+                } catch (SocketTimeoutException _) {
                     // nothing from the server, which waits for more
-                } catch (IOException cut) {
+                } catch (IOException _) {
                     return true;
                 }
             }
@@ -1333,9 +1333,9 @@ class TassisServerTest {
         SSLContext context = TestCertificates.issuedTo("localhost").server();
         try (TassisServer listening = TassisServer.forBroker(brokerName).port(0).tls(context).start()) {
             // A handshake record that announces 512 octets, then comes one octet at a time.
-            byte[] record = new byte[64];
-            System.arraycopy(new byte[] {0x16, 0x03, 0x01, 0x02, 0x00, 0x01, 0x00, 0x01, (byte) 0xFC}, 0, record, 0, 9);
-            assertTrue(givenUp(listening.port(), record), "still connected after 15 s");
+            byte[] handshake = new byte[64];
+            System.arraycopy(new byte[] {0x16, 0x03, 0x01, 0x02, 0x00, 0x01, 0x00, 0x01, (byte) 0xFC}, 0, handshake, 0, 9);
+            assertTrue(givenUp(listening.port(), handshake), "still connected after 15 s");
         }
     }
 }
