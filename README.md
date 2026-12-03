@@ -66,7 +66,7 @@ The milestones are in [ROADMAP.md](ROADMAP.md), and the limits a user must know 
 
 - JDK 25 (Temurin)
 - Maven 3.9.16
-- `io.vidocq:vidocq-parent:0.4.0-SNAPSHOT` in the local Maven repository
+- `io.vidocq:vidocq-parent:0.6.0-SNAPSHOT` in the local Maven repository
 
 ```bash
 # With SDKMAN!

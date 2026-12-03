@@ -8,13 +8,13 @@
     <parent>
         <groupId>io.vidocq</groupId>
         <artifactId>vidocq-parent</artifactId>
-        <version>0.4.0-SNAPSHOT</version>
+        <version>0.6.0-SNAPSHOT</version>
         <relativePath/>
     </parent>
 
     <groupId>io.vidocq.tassis</groupId>
     <artifactId>tassis-parent</artifactId>
-    <version>0.4.0-SNAPSHOT</version>
+    <version>0.6.0-SNAPSHOT</version>
     <packaging>pom</packaging>
 
     <name>Tassis</name>
@@ -71,9 +71,9 @@
         <!-- JTA enlistment (tassis-jta): the API only; Mansart is the proof, in test scope -->
         <jakarta.transaction.version>2.0.1</jakarta.transaction.version>
         <jakarta.interceptor.version>2.2.0</jakarta.interceptor.version>
-        <mansart.version>0.4.0-SNAPSHOT</mansart.version>
+        <mansart.version>0.6.0-SNAPSHOT</mansart.version>
         <!-- Vidocq upstream, by property so that a cross-repo PR can override it -->
-        <vauban.version>0.4.0-SNAPSHOT</vauban.version>
+        <vauban.version>0.6.0-SNAPSHOT</vauban.version>
 
         <!--
             SonarQube (Vidocq/vidocq#284): every module reads the aggregated JaCoCo report of

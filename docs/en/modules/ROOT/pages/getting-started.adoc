@@ -8,7 +8,7 @@ Tassis is not released, so getting started means building it from source once. A
 
 * **Java 25** (Temurin).
 * **Maven 3.9.16**. Both are pinned by the `.sdkmanrc` file of the repository: `sdk env`.
-* **`io.vidocq:vidocq-parent:0.4.0-SNAPSHOT` installed in your local Maven repository.** The Tassis reactor inherits from it with an empty `relativePath`, so a fresh checkout does not build without it.
+* **`io.vidocq:vidocq-parent:0.6.0-SNAPSHOT` installed in your local Maven repository.** The Tassis reactor inherits from it with an empty `relativePath`, so a fresh checkout does not build without it.
 
 == Step 1: build from source
 

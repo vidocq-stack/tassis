@@ -118,3 +118,4 @@ logs/
 # ============================================================
 .claude/settings.local.json
 tasks/
+.flattened-pom.xml

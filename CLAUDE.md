@@ -450,10 +450,10 @@ its evaluation, where `null` is SQL's NULL / unknown. A subscription filters at 
 
 ## Conventions
 
-- **Maven groupId**: `io.vidocq.tassis`. Version `0.4.0-SNAPSHOT`, parent
-  `io.vidocq:vidocq-parent:0.4.0-SNAPSHOT`.
+- **Maven groupId**: `io.vidocq.tassis`. Version `0.6.0-SNAPSHOT`, parent
+  `io.vidocq:vidocq-parent:0.6.0-SNAPSHOT`.
 - **Java modules**: `io.vidocq.tassis.api`, `io.vidocq.tassis.core`, `io.vidocq.tassis.amqp`,
-  `io.vidocq.tassis.server`, `io.vidocq.tassis.pool`, `io.vidocq.tassis.cdi.vauban`.
+  `io.vidocq.tassis.server`, `io.vidocq.tassis.pool`, `io.vidocq.tassis.cdi.vauban`, `io.vidocq.tassis.jta`.
 - **Licence header** on every Java file (`etc/license-header.txt`, checked by the build).
 
 ## TDD — Test-Driven Development (mandatory)
