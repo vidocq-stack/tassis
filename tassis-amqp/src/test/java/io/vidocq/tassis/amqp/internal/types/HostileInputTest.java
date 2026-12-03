@@ -221,4 +221,16 @@ class HostileInputTest {
         refused("c0 1f 03 f0 00 00 00 05 00 00 80 00 41 f0 00 00 00 05 00 00 80 00 41"
                 + " f0 00 00 00 05 00 00 00 01 41");
     }
+
+    /** §1.6.24: null is a type an array can have: two octets of data, no exception but ours. */
+    @Test
+    void anArrayOfNullsIsReadOrRefused() {
+        byte[] array = {(byte) 0xE0, 0x02, 0x01, 0x40};
+
+        try {
+            AmqpDecoder.decode(array);
+        } catch (AmqpDecodeException allowed) {
+            // refusing it is an answer too
+        }
+    }
 }
