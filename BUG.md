@@ -297,10 +297,11 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 ## T-026 · 2026-12-03 · a time to live above about 49.7 days breaks sending, and loses messages
 
 - **Symptom**: through the network, `send` with a time to live of 60 days throws `IllegalArgumentException: 5184000000 is not a uint`. A message sent in the JVM with that time to live and received by a network client is not delivered: the server logs "a message could not be written for AMQP: it is dropped" and settles it. No hostile peer is needed.
-- **Minimal repro**: `LongTimeToLiveTest` (both tests). Found by `MutatedInputTest.whatIsReadFromAMutatedMessageCanBeWrittenAgain` (seed 20261206, round 40).
+- **Minimal repro**: `NetworkClientTest.aMessageThatLivesSixtyDaysIsSentThroughTheNetwork` and `aMessageThatLivesSixtyDaysIsDeliveredToANetworkClient`. Found by a seeded mutation of valid messages, read then written again (seed 20261206, round 40).
 - **Cause hypothesis**: `JmsMessageCodec.toAmqp` puts `expiration - timestamp` into the `ttl` of the header, a uint, through `UInt.of`.
-- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
-
+- **Status**: **fixed**: `JmsMessageCodec.toAmqp` leaves the `ttl` of the header out when it does
+  not fit in a uint; `absolute-expiry-time`, written in all cases, says when the message expires
+  (`NetworkClientTest.aMessageThatLivesSixtyDays*`, in clear and over TLS).
 
 ## T-027 · 2026-12-03 · sequence numbers and credit do not wrap at 2^32
 

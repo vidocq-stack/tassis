@@ -167,12 +167,11 @@ public final class JmsMessageCodec {
 
         long timestamp = message.getJMSTimestamp();
         long expiration = message.getJMSExpiration();
-        Long ttl = expiration != 0 && timestamp != 0 && expiration > timestamp ? expiration - timestamp : null;
         Long deliveryCount = message.propertyExists(DELIVERY_COUNT)
                 ? Long.valueOf(Math.max(0, message.getIntProperty(DELIVERY_COUNT) - 1)) : null;
         // Written even when they are the defaults of JMS: those of AMQP are not the same.
         Header header = new Header(message.getJMSDeliveryMode() == DeliveryMode.PERSISTENT, message.getJMSPriority(),
-                ttl, null, deliveryCount);
+                ttl(timestamp, expiration), null, deliveryCount);
 
         Destination destination = message.getJMSDestination();
         Destination replyTo = message.getJMSReplyTo();
@@ -213,6 +212,18 @@ public final class JmsMessageCodec {
         return new AmqpMessage(header, null, new MessageAnnotations(annotations),
                 properties.describedValue().isEmpty() ? null : properties,
                 application.isEmpty() ? null : new ApplicationProperties(application), body, null);
+    }
+
+    /**
+     * The time to live a header says, or {@code null} if it has none to say. It is a uint, some
+     * 49 days: a longer life is said by absolute-expiry-time alone (part 3, §3.2.1 and §3.2.4).
+     */
+    private static Long ttl(long timestamp, long expiration) {
+        if (expiration == 0 || timestamp == 0 || expiration <= timestamp) {
+            return null;
+        }
+        long ttl = expiration - timestamp;
+        return ttl > UInt.MAX ? null : ttl;
     }
 
     private static byte kindOf(Destination destination) throws JMSException {

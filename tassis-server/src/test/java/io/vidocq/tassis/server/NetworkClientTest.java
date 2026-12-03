@@ -926,20 +926,26 @@ class NetworkClientTest {
 
     // Jakarta Messaging 3.1 §7.8: a time to live is a long; the ttl of an AMQP header is a uint (BUG.md T-026).
     @Test
-    void aMessageThatLivesSixtyDaysIsSentThroughTheNetwork() {
+    void aMessageThatLivesSixtyDaysIsSentThroughTheNetwork() throws JMSException {
         try (JMSContext context = network.createContext()) {
             Queue queue = context.createQueue("long-lived");
             context.createProducer().setTimeToLive(SIXTY_DAYS).send(queue, "long lived");
-            assertEquals("long lived", context.createConsumer(queue).receiveBody(String.class, SOON));
+            assertLivesSixtyDays(context.createConsumer(queue).receive(SOON));
         }
     }
 
     @Test
-    void aMessageThatLivesSixtyDaysIsDeliveredToANetworkClient() {
+    void aMessageThatLivesSixtyDaysIsDeliveredToANetworkClient() throws JMSException {
         try (JMSContext near = inVmContext(); JMSContext far = network.createContext()) {
             near.createProducer().setTimeToLive(SIXTY_DAYS).send(near.createQueue("long-lived"), "long lived");
-            assertEquals("long lived",
-                    far.createConsumer(far.createQueue("long-lived")).receiveBody(String.class, SOON));
+            assertLivesSixtyDays(far.createConsumer(far.createQueue("long-lived")).receive(SOON));
         }
+    }
+
+    /** The message arrives, and still expires when its sender said. */
+    private static void assertLivesSixtyDays(Message received) throws JMSException {
+        assertNotNull(received);
+        assertEquals("long lived", received.getBody(String.class));
+        assertEquals(SIXTY_DAYS, received.getJMSExpiration() - received.getJMSTimestamp(), SOON);
     }
 }
