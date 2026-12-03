@@ -1386,4 +1386,21 @@ class TassisServerTest {
             assertEquals(Symbol.of("amqp:invalid-field"), rejected.error().condition());
         }
     }
+
+    private static void assertCondition(String expected, Frame frame) {
+        Close close = assertInstanceOf(Close.class, frame.body(), "from the server");
+        assertEquals(expected, close.error() == null ? null : close.error().condition().value());
+    }
+
+    /** §2.4.1, §2.7.1: max-frame-size cannot be below 512; open comes before close. */
+    @Test
+    void aMaxFrameSizeBelowTheMinimumIsRefusedAfterAnOpen() throws Exception {
+        try (Wire wire = connect()) {
+            wire.saslAnonymous();
+            assertEquals(ProtocolHeader.AMQP, wire.exchange(ProtocolHeader.AMQP));
+            wire.send(new Open("tiny", null, 511L, null, null, null, null, null, null, null));
+            assertInstanceOf(Open.class, wire.next().body(), "the first frame of the server");
+            assertCondition("amqp:invalid-field", wire.next());
+        }
+    }
 }
