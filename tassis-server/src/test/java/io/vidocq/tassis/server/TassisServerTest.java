@@ -1627,24 +1627,109 @@ class TassisServerTest {
         assertEquals("the next one", receiveInVm("q"));
     }
 
+    /** Sends frames of a delivery that is not over: {@code mib} MiB more of it. */
+    private static void unfinished(Wire wire, long handle, int mib) throws Exception {
+        Binary chunk = Binary.wrap(new byte[128 * 1024]);
+        for (int frame = 0; frame < 8 * mib; frame++) {
+            wire.send(Frame.amqp(0, new Transfer(handle, handle, Binary.of((int) handle), 0L, false, true, null, null,
+                    null, null, null), chunk));
+        }
+    }
+
+    /** Sends the frame that ends the delivery in progress on a link, as it should or by giving it up. */
+    private static void last(Wire wire, long handle, boolean more, boolean aborted) throws Exception {
+        wire.send(Frame.amqp(0, new Transfer(handle, null, null, null, null, more, null, null, null, aborted, null),
+                new Binary(new byte[1])));
+    }
+
+    /** Four links with 15 MiB under way each: 60 of the 64 MiB the connection may hold. */
+    private static void nearlyFull(Wire wire) throws Exception {
+        for (long handle = 0; handle < 4; handle++) {
+            wire.attachSender(handle, "q");
+            unfinished(wire, handle, 15);
+        }
+    }
+
+    /** That the server has taken all it was sent so far: a message of one frame is answered. */
+    private static void stillAccepted(Wire wire) throws Exception {
+        wire.attachSender(9, "probe");
+        wire.transfer(9, 9, text("probe"));
+        wire.expect(Disposition.class);
+    }
+
     /**
-     * §2.7.5: a delivery may span frames. The limit of 16 MiB is per message, and nothing bounds
-     * what the unfinished messages of one connection add up to: eight links, 120 MiB here.
+     * §2.7.5: a delivery may span frames. The limit of 16 MiB is per message; what the unfinished
+     * messages of one connection add up to is bounded too, at 64 MiB.
      */
     @Test
     void theUnfinishedMessagesOfOneConnectionAreBounded() throws Exception {
         try (Wire wire = connect().ready()) {
-            byte[] chunk = new byte[60 * 1024];
-            boolean refused = false;
-            for (long handle = 0; handle < 8 && !refused; handle++) {
-                wire.attachSender(handle, "q");
-                for (int frame = 0; frame < 256; frame++) {
-                    wire.send(Frame.amqp(0, new Transfer(handle, handle, Binary.of((int) handle), 0L, false, true,
-                            null, null, null, null, null), Binary.wrap(chunk)));
-                }
-                refused = !wire.silent();
-            }
-            assertTrue(refused, "120 MiB of unfinished messages held for one connection, without a word");
+            nearlyFull(wire);
+            wire.attachSender(4, "q");
+            unfinished(wire, 4, 4);
+            stillAccepted(wire);
+
+            // one octet more than 64 MiB
+            last(wire, 4, true, false);
+
+            assertEquals(Symbol.of("amqp:resource-limit-exceeded"), wire.expect(Close.class).error().condition());
+        }
+    }
+
+    @Test
+    void aDeliveryThatCompletesNoLongerCountsAsUnfinished() throws Exception {
+        try (Wire wire = connect().ready()) {
+            nearlyFull(wire);
+            last(wire, 0, false, false);
+            wire.expect(Disposition.class);
+
+            unfinished(wire, 0, 15);
+
+            stillAccepted(wire);
+        }
+    }
+
+    @Test
+    void anAbortedDeliveryNoLongerCountsAsUnfinished() throws Exception {
+        try (Wire wire = connect().ready()) {
+            nearlyFull(wire);
+            last(wire, 0, false, true);
+            // §2.7.5: aborted says the delivery is over, whatever 'more' says
+            last(wire, 1, true, true);
+
+            unfinished(wire, 0, 15);
+            unfinished(wire, 1, 15);
+
+            stillAccepted(wire);
+        }
+    }
+
+    @Test
+    void theUnfinishedMessageOfADetachedLinkNoLongerCounts() throws Exception {
+        try (Wire wire = connect().ready()) {
+            nearlyFull(wire);
+            wire.send(new Detach(0L, true, null));
+            wire.expect(Detach.class);
+
+            wire.attachSender(4, "q");
+            unfinished(wire, 4, 15);
+
+            stillAccepted(wire);
+        }
+    }
+
+    @Test
+    void theUnfinishedMessagesOfAnEndedSessionNoLongerCount() throws Exception {
+        try (Wire wire = connect().ready()) {
+            nearlyFull(wire);
+            wire.send(new End(null));
+            wire.expect(End.class);
+            wire.send(new Begin(null, 0L, 1000L, 1000L, null, null, null, null));
+            wire.expect(Begin.class);
+
+            nearlyFull(wire);
+
+            stillAccepted(wire);
         }
     }
 }

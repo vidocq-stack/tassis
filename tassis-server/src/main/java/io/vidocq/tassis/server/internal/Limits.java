@@ -64,6 +64,12 @@ final class Limits {
     /** The largest message the server puts back together from its transfer frames. */
     static final long MAX_MESSAGE_SIZE = 16L * 1024 * 1024;
 
+    /**
+     * How many octets the messages of a connection that are still being put back together may
+     * add up to, over all its sessions and links.
+     */
+    static final long MAX_UNFINISHED_OCTETS = 64L * 1024 * 1024;
+
     /** How many octets may wait to be written to one client before the server gives it up. */
     static final long MAX_PENDING_OCTETS = 64L * 1024 * 1024;
 

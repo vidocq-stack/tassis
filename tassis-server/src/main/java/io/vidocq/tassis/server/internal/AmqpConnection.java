@@ -132,6 +132,8 @@ public final class AmqpConnection {
     // The transactions declared and not discharged yet, by their identifier. Guarded by the lock.
     private final Map<Binary, Transaction> transactions = new HashMap<>();
     private long nextTransactionId;
+    // The octets of the deliveries still being put back together, over all links. Under the lock.
+    private long unfinishedOctets;
 
     // Set by the reader before any pump exists, then only read.
     private volatile BrokerConnection link;
@@ -598,6 +600,7 @@ public final class AmqpConnection {
             // A transaction whose coordinator link goes is rolled back (part 4, §4.2).
             for (IncomingLink incoming : session.incoming.values()) {
                 unsettled.addAll(rolledBack(incoming));
+                discardPartial(incoming);
             }
             session.unsettled.clear();
             session.outgoing.clear();
@@ -630,6 +633,14 @@ public final class AmqpConnection {
             return false;
         });
         return consumed;
+    }
+
+    /** Drops the message a link was putting back together, if any. Under the lock. */
+    private void discardPartial(IncomingLink incoming) {
+        if (incoming.partial != null) {
+            unfinishedOctets -= incoming.partial.size();
+            incoming.partial = null;
+        }
     }
 
     /** A flow frame saying where the session stands, for the caller to add what it says of a link. */
@@ -988,23 +999,45 @@ public final class AmqpConnection {
                 throw new AmqpFailure(AmqpFailure.UNATTACHED_HANDLE, "no link is attached with handle " + detach.handle());
             }
             if (pump != null) {
-                pump.closed = true;
-                session.unsettled.values().removeIf(sent -> {
-                    if (sent.link() == pump) {
-                        unsettled.add(sent.delivery());
-                        return true;
-                    }
-                    return false;
-                });
-                changed.signalAll();
+                stop(session, pump, unsettled);
             }
-            if (incoming != null && incoming.kind == IncomingLink.Kind.COORDINATOR) {
-                unsettled.addAll(rolledBack(incoming));
+            if (incoming != null) {
+                forget(incoming, unsettled);
             }
         } finally {
             lock.unlock();
         }
-        AmqpError error = null;
+        AmqpError error = dispose(pump, lookedUp, incoming, closed);
+        link.redeliver(unsettled);
+        send(session.channel, new Detach(detach.handle(), true, error));
+    }
+
+    /** Stops sending by a link, and collects what it had not settled. Under the lock. */
+    private void stop(AmqpSession session, OutgoingLink pump, List<BrokerConnection.Delivery> unsettled) {
+        pump.closed = true;
+        session.unsettled.values().removeIf(sent -> {
+            if (sent.link() == pump) {
+                unsettled.add(sent.delivery());
+                return true;
+            }
+            return false;
+        });
+        changed.signalAll();
+    }
+
+    /** Drops what a link the client sent by had under way, and collects what is given back. Under the lock. */
+    private void forget(IncomingLink incoming, List<BrokerConnection.Delivery> unsettled) {
+        if (incoming.kind == IncomingLink.Kind.COORDINATOR) {
+            unsettled.addAll(rolledBack(incoming));
+        }
+        discardPartial(incoming);
+    }
+
+    /**
+     * Gives up what a detached link held in the broker, and returns the error to tell the client,
+     * or {@code null}.
+     */
+    private AmqpError dispose(OutgoingLink pump, AmqpSession.LookedUp lookedUp, IncomingLink incoming, boolean closed) {
         try {
             if (pump != null) {
                 pump.consumer.close();
@@ -1017,18 +1050,21 @@ public final class AmqpConnection {
                 link.unsubscribe(lookedUp.name(), lookedUp.global());
             }
             if (incoming != null && incoming.kind == IncomingLink.Kind.TEMPORARY && closed) {
-                if (incoming.topic) {
-                    link.deleteTemporaryTopic(incoming.address);
-                } else {
-                    link.deleteTemporaryQueue(incoming.address);
-                }
+                deleteTemporary(incoming);
             }
+            return null;
         } catch (JMSException e) {
             // In use by a consumer: it stays, and the client is told why.
-            error = new AmqpError(AmqpFailure.RESOURCE_LOCKED, e.getMessage(), null);
+            return new AmqpError(AmqpFailure.RESOURCE_LOCKED, e.getMessage(), null);
         }
-        link.redeliver(unsettled);
-        send(session.channel, new Detach(detach.handle(), true, error));
+    }
+
+    private void deleteTemporary(IncomingLink incoming) throws JMSException {
+        if (incoming.topic) {
+            link.deleteTemporaryTopic(incoming.address);
+        } else {
+            link.deleteTemporaryQueue(incoming.address);
+        }
     }
 
     // ---- flow control (§2.6.7) ---------------------------------------------------
@@ -1304,7 +1340,7 @@ public final class AmqpConnection {
     }
 
     /** Adds a frame to the delivery of its link; returns {@code null} while more of it is to come. */
-    private static Complete assemble(IncomingLink incoming, Transfer transfer, Binary payload) throws AmqpFailure {
+    private Complete assemble(IncomingLink incoming, Transfer transfer, Binary payload) throws AmqpFailure {
         // §2.7.5: an aborted delivery ends here whatever "more" says, and its payload is ignored.
         boolean aborted = Boolean.TRUE.equals(transfer.aborted());
         boolean more = !aborted && Boolean.TRUE.equals(transfer.more());
@@ -1329,7 +1365,7 @@ public final class AmqpConnection {
         if (!aborted) {
             message = whole ? payload : Binary.wrap(incoming.partial.toByteArray());
         }
-        incoming.partial = null;
+        discardPartial(incoming);
         return new Complete(message, incoming.partialDeliveryId, incoming.partialTransaction,
                 incoming.partialSettled || Boolean.TRUE.equals(transfer.settled()));
     }
@@ -1346,16 +1382,26 @@ public final class AmqpConnection {
                 transfer.state() instanceof TransactionalState transactional ? transactional.txnId() : null;
     }
 
-    /** Checks the size of a message, and keeps the payload if the message comes in several frames. */
-    private static void append(IncomingLink incoming, Binary payload) throws AmqpFailure {
+    /**
+     * Takes the payload of a frame: kept if the message is put back together from several, and in
+     * any case held to what a message and a connection may hold. Under the lock.
+     */
+    private void append(IncomingLink incoming, Binary payload) throws AmqpFailure {
         long size = incoming.partial == null ? 0 : incoming.partial.size();
         if (size + payload.length() > Limits.MAX_MESSAGE_SIZE) {
             throw new AmqpFailure(AmqpFailure.MESSAGE_SIZE_EXCEEDED,
                     "a message larger than " + Limits.MAX_MESSAGE_SIZE + " octets");
         }
-        if (incoming.partial != null) {
-            incoming.partial.writeBytes(payload.array());
+        if (incoming.partial == null) {
+            // The whole message in one frame: nothing is kept.
+            return;
         }
+        if (unfinishedOctets + payload.length() > Limits.MAX_UNFINISHED_OCTETS) {
+            throw new AmqpFailure(AmqpFailure.RESOURCE_LIMIT_EXCEEDED, "a connection holds no more than "
+                    + Limits.MAX_UNFINISHED_OCTETS + " octets of messages that are not complete");
+        }
+        incoming.partial.writeBytes(payload.array());
+        unfinishedOctets += payload.length();
     }
 
     /** Counts a delivery, aborted or not; returns the flow that grants more credit, if it is time to. */

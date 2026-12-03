@@ -205,6 +205,7 @@ What the server announces to a client, and accepts from it, is not configurable 
 
 | Largest frame accepted | 256 KiB
 | Largest message accepted | 16 MiB
+| Messages of a connection still arriving in several frames, added up | 64 MiB: beyond it the connection is closed with `amqp:resource-limit-exceeded`
 | Transactions of a connection that are not committed or rolled back yet | 1024
 | Messages sent in one transaction before it ends | 64 MiB
 | Sessions of a connection | 1024

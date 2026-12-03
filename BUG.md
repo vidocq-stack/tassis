@@ -257,9 +257,9 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 ## T-021 · 2026-12-03 · unfinished messages are not bounded per connection
 
 - **Symptom**: one connection that leaves a transfer unfinished (`more=true`) on each of many links makes the server keep all of them. With `-Xmx256m` the reader thread fails with `OutOfMemoryError`.
-- **Minimal repro**: `HostileLoadTest.theUnfinishedMessagesOfOneConnectionAreBounded` (8 links, 120 MiB, accepted). The bound the test expects is a proposal: none is specified today. The heap figure comes from a separate server JVM sent up to 40 links of 15 MiB.
+- **Minimal repro**: 8 links, 120 MiB of unfinished messages, accepted; `TassisServerTest.theUnfinishedMessagesOfOneConnectionAreBounded` now tests the bound at its edge. No bound was specified: 64 MiB was chosen with the fix. The heap figure comes from a separate server JVM sent up to 40 links of 15 MiB.
 - **Cause hypothesis**: `MAX_MESSAGE_SIZE` (16 MiB) is checked per `IncomingLink.partial`; handles go to 65535 on 1024 sessions, and nothing adds them up.
-- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+- **Status**: **fixed**. The messages a connection is still putting back together may add up to 64 MiB (`Limits.MAX_UNFINISHED_OCTETS`); beyond it the connection is closed with `amqp:resource-limit-exceeded`. A delivery that completes or is aborted, a detached link and an ended session give their octets back. An `aborted` transfer now ends its delivery even with `more=true`. Tests: `TassisServerTest.theUnfinishedMessagesOfOneConnectionAreBounded` and the four release tests next to it.
 
 
 ## T-022 · 2026-12-03 · no bound on connections; each may reserve 256 KiB with four octets
