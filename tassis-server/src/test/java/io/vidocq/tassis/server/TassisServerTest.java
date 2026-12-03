@@ -1626,4 +1626,25 @@ class TassisServerTest {
         }
         assertEquals("the next one", receiveInVm("q"));
     }
+
+    /**
+     * §2.7.5: a delivery may span frames. The limit of 16 MiB is per message, and nothing bounds
+     * what the unfinished messages of one connection add up to: eight links, 120 MiB here.
+     */
+    @Test
+    void theUnfinishedMessagesOfOneConnectionAreBounded() throws Exception {
+        try (Wire wire = connect().ready()) {
+            byte[] chunk = new byte[60 * 1024];
+            boolean refused = false;
+            for (long handle = 0; handle < 8 && !refused; handle++) {
+                wire.attachSender(handle, "q");
+                for (int frame = 0; frame < 256; frame++) {
+                    wire.send(Frame.amqp(0, new Transfer(handle, handle, Binary.of((int) handle), 0L, false, true,
+                            null, null, null, null, null), Binary.wrap(chunk)));
+                }
+                refused = !wire.silent();
+            }
+            assertTrue(refused, "120 MiB of unfinished messages held for one connection, without a word");
+        }
+    }
 }
