@@ -51,8 +51,7 @@ import java.util.concurrent.locks.ReentrantLock;
 @ApplicationScoped
 public class SettingsFactories {
 
-    @Inject
-    Instance<ConnectionFactory> beans;
+    private Instance<ConnectionFactory> beans;
 
     /** Guards the two collections. Held while a factory is built, which connects to nothing. */
     private final ReentrantLock lock = new ReentrantLock();
@@ -63,6 +62,11 @@ public class SettingsFactories {
     private final List<TassisConnectionPool> pools = new ArrayList<>();
 
     private boolean closed;
+
+    @Inject
+    void setBeans(Instance<ConnectionFactory> beans) {
+        this.beans = beans;
+    }
 
     /**
      * The connection factory of that name, or the default one for {@code null}: a bean the

@@ -32,10 +32,14 @@ import java.util.function.Supplier;
 @ApplicationScoped
 public class JtaTransactionContexts implements TransactionContexts {
 
-    @Inject
-    TransactionManager transactionManager;
+    private TransactionManager transactionManager;
 
     private final AtomicReference<TransactionScopedContexts> contexts = new AtomicReference<>();
+
+    @Inject
+    void setTransactionManager(TransactionManager transactionManager) {
+        this.transactionManager = transactionManager;
+    }
 
     @Override
     public JMSContext current(Object key, Supplier<ConnectionFactory> factory, String userName, String password) {
