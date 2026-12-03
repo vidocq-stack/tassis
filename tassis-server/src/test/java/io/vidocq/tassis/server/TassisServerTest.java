@@ -61,15 +61,18 @@ import jakarta.jms.BytesMessage;
 import jakarta.jms.JMSContext;
 import jakarta.jms.Message;
 import jakarta.jms.TextMessage;
+import java.io.IOException;
 import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import javax.net.ssl.SSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -81,6 +84,8 @@ import org.junit.jupiter.api.Test;
  */
 class TassisServerTest {
 
+    // The server announces ten seconds to open a connection: some slack for a busy machine.
+    private static final long GIVEN_UP_WITHIN_NANOS = 15_000_000_000L;
     private static final long SOON = 5_000;
     // How long the carriers of the virtual threads are kept busy: far longer than close() takes to return.
     private static final long BUSY_NANOS = 250_000_000L;
@@ -1289,6 +1294,48 @@ class TassisServerTest {
             assertFalse(accepted.getTcpNoDelay(), "what a socket does unless told otherwise");
 
             assertTrue(TassisServer.prepared(accepted).getTcpNoDelay());
+        }
+    }
+
+    /** Sends one octet every two and a half seconds, too few to say anything; says whether the server ended the connection in time. */
+    private static boolean givenUp(int port, byte[] octets) throws IOException {
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(2_500);
+            long deadline = System.nanoTime() + GIVEN_UP_WITHIN_NANOS;
+            for (int i = 0; System.nanoTime() < deadline && i < octets.length; i++) {
+                try {
+                    socket.getOutputStream().write(octets[i]);
+                    if (socket.getInputStream().read() < 0) {
+                        return true;
+                    }
+                } catch (SocketTimeoutException stillThere) {
+                    // nothing from the server, which waits for more
+                } catch (IOException cut) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    /** Limits: "Time to authenticate and open a connection: 10 s". */
+    @Test
+    void aClientThatTricklesItsOpeningInClearIsGivenUp() throws Exception {
+        try (TassisServer listening = TassisServer.forBroker(brokerName).port(0).start()) {
+            byte[] header = ProtocolHeader.SASL.octets();
+            byte[] opening = java.util.Arrays.copyOf(header, 64);
+            assertTrue(givenUp(listening.port(), opening), "still connected after 15 s");
+        }
+    }
+
+    @Test
+    void aClientThatTricklesItsTlsHandshakeIsGivenUp() throws Exception {
+        SSLContext context = TestCertificates.issuedTo("localhost").server();
+        try (TassisServer listening = TassisServer.forBroker(brokerName).port(0).tls(context).start()) {
+            // A handshake record that announces 512 octets, then comes one octet at a time.
+            byte[] record = new byte[64];
+            System.arraycopy(new byte[] {0x16, 0x03, 0x01, 0x02, 0x00, 0x01, 0x00, 0x01, (byte) 0xFC}, 0, record, 0, 9);
+            assertTrue(givenUp(listening.port(), record), "still connected after 15 s");
         }
     }
 }
