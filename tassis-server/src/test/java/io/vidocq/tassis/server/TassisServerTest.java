@@ -34,6 +34,7 @@ import io.vidocq.tassis.amqp.internal.messaging.AmqpValue;
 import io.vidocq.tassis.amqp.internal.messaging.Data;
 import io.vidocq.tassis.amqp.internal.messaging.Modified;
 import io.vidocq.tassis.amqp.internal.messaging.Properties;
+import io.vidocq.tassis.amqp.internal.messaging.Received;
 import io.vidocq.tassis.amqp.internal.messaging.Rejected;
 import io.vidocq.tassis.amqp.internal.messaging.Released;
 import io.vidocq.tassis.amqp.internal.messaging.Source;
@@ -1492,5 +1493,44 @@ class TassisServerTest {
             wire.send(new Flow(0L, 1000L, 0L, 1000L, 0L, UINT_MAX, UINT_MAX, null, null, true, null));
             wire.expect(Flow.class);
         }
+    }
+
+    /** Opens a receiving link and takes delivery 0 without settling it. */
+    private Wire holding(String queue) throws Exception {
+        sendInVm(queue, "held");
+        Wire wire = connect().ready();
+        wire.attachReceiver(0, queue);
+        wire.credit(0, 0, 1, null);
+        assertEquals(0L, wire.delivery().transfer().deliveryId());
+        return wire;
+    }
+
+    /** §2.7.6, §2.8.10: delivery numbers are serial numbers; a range backwards is empty or an error. */
+    @Test
+    void aDispositionWhoseRangeIsBackwardsIsNotAnInternalError() throws Exception {
+        try (Wire wire = holding("q")) {
+            wire.send(new Disposition(true, 5L, 1L, true, new Accepted(), null));
+            wire.send(new Flow(0L, 1000L, 0L, 1000L, null, null, null, null, null, true, null));
+            Frame answer = wire.next();
+            if (answer.body() instanceof Close close) {
+                assertEquals("amqp:invalid-field", close.error().condition().value());
+            } else {
+                assertInstanceOf(Flow.class, answer.body());
+            }
+        }
+        assertEquals("held", receiveInVm("q"));
+    }
+
+    /** §3.4.1: "received" is not an outcome; an unsettled delivery stays the client's. */
+    @Test
+    void aNonTerminalStateLeavesTheDeliveryUnsettled() throws Exception {
+        try (Wire wire = holding("q")) {
+            wire.send(new Disposition(true, 0L, 0L, false, new Received(0L, ULong.of(0)), null));
+            wire.send(new Flow(0L, 1000L, 0L, 1000L, null, null, null, null, null, true, null));
+            wire.next();
+            Thread.sleep(300);
+            assertEquals(0, Broker.named(brokerName).messageCount("q"), "given back while the client still holds it");
+        }
+        awaitMessageCount("q", 1);
     }
 }
