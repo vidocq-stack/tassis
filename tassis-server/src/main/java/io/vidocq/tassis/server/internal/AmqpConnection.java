@@ -1268,11 +1268,8 @@ public final class AmqpConnection {
 
     private void transfer(AmqpSession session, Transfer transfer, Binary payload) throws AmqpFailure {
         IncomingLink incoming;
-        byte[] message = null;
-        Long deliveryId;
-        Binary transactionId;
-        boolean settled;
-        Flow moreCredit = null;
+        Complete delivery;
+        Flow moreCredit;
         lock.lock();
         try {
             incoming = session.incoming.get(transfer.handle());
@@ -1286,63 +1283,105 @@ public final class AmqpConnection {
             }
             session.nextIncomingId = SerialNumbers.add(session.nextIncomingId, 1);
             session.incomingWindow--;
-            boolean more = Boolean.TRUE.equals(transfer.more());
-            // A message that came in one frame is the payload of that frame: nothing to put together.
-            boolean whole = incoming.partial == null && !more;
-            if (incoming.partial == null) {
-                if (incoming.credit <= 0) {
-                    throw new AmqpFailure(AmqpFailure.NOT_ALLOWED, "a transfer on a link that has no credit");
-                }
-                if (!whole) {
-                    incoming.partial = new ByteArrayOutputStream(2 * payload.length());
-                }
-                incoming.partialDeliveryId = transfer.deliveryId();
-                incoming.partialSettled = Boolean.TRUE.equals(transfer.settled());
-                // Part 4, §4.4.1: a message that only arrives if its transaction is committed.
-                incoming.partialTransaction =
-                        transfer.state() instanceof TransactionalState transactional ? transactional.txnId() : null;
-            }
-            if ((whole ? 0 : incoming.partial.size()) + (long) payload.length() > Limits.MAX_MESSAGE_SIZE) {
-                throw new AmqpFailure(AmqpFailure.MESSAGE_SIZE_EXCEEDED,
-                        "a message larger than " + Limits.MAX_MESSAGE_SIZE + " octets");
-            }
-            if (!whole) {
-                incoming.partial.writeBytes(payload.array());
-            }
-            if (more) {
+            delivery = assemble(incoming, transfer, payload);
+            if (delivery == null) {
                 return;
             }
-            deliveryId = incoming.partialDeliveryId;
-            transactionId = incoming.partialTransaction;
-            settled = incoming.partialSettled || Boolean.TRUE.equals(transfer.settled());
-            if (!Boolean.TRUE.equals(transfer.aborted())) {
-                message = whole ? payload.array() : incoming.partial.toByteArray();
-            }
-            incoming.partial = null;
-            incoming.credit--;
-            incoming.deliveryCount = SerialNumbers.add(incoming.deliveryCount, 1);
-            if (incoming.credit <= Limits.PRODUCER_CREDIT / 2 || session.incomingWindow <= Limits.INCOMING_WINDOW / 2) {
-                incoming.credit = Limits.PRODUCER_CREDIT;
-                session.incomingWindow = Limits.INCOMING_WINDOW;
-                moreCredit = sessionFlow(session, incoming.handle, incoming.deliveryCount, incoming.credit, null);
-            }
+            moreCredit = useCredit(session, incoming);
         } finally {
             lock.unlock();
         }
-        if (message != null) {
-            // Outside the lock: the broker is asked to store the message.
-            DeliveryState outcome = switch (incoming.kind) {
-                case COORDINATOR -> coordinate(incoming, message);
-                case TEMPORARY -> rejected(AmqpFailure.NOT_ALLOWED,
-                        "this link stands for a temporary destination: messages for it go by a link of their own");
-                case DESTINATION -> store(incoming, message, transactionId);
-            };
-            if (!settled && deliveryId != null) {
-                send(session.channel, new Disposition(true, deliveryId, deliveryId, true, outcome, null));
-            }
+        if (delivery.message() != null) {
+            settle(session, incoming, delivery);
         }
         if (moreCredit != null) {
             send(session.channel, moreCredit);
+        }
+    }
+
+    /** A delivery all of whose frames came; it has no message if the client aborted it. */
+    private record Complete(Binary message, Long deliveryId, Binary transactionId, boolean settled) {
+    }
+
+    /** Adds a frame to the delivery of its link; returns {@code null} while more of it is to come. */
+    private static Complete assemble(IncomingLink incoming, Transfer transfer, Binary payload) throws AmqpFailure {
+        // §2.7.5: an aborted delivery ends here whatever "more" says, and its payload is ignored.
+        boolean aborted = Boolean.TRUE.equals(transfer.aborted());
+        boolean more = !aborted && Boolean.TRUE.equals(transfer.more());
+        // A message that came in one frame is the payload of that frame: nothing to put together.
+        boolean whole = incoming.partial == null && !more;
+        if (incoming.partial == null) {
+            begin(incoming, transfer);
+            if (!whole) {
+                incoming.partial = new ByteArrayOutputStream(2 * payload.length());
+            }
+        } else if (transfer.deliveryId() != null && !transfer.deliveryId().equals(incoming.partialDeliveryId)) {
+            // §2.7.5: a continuation may leave the delivery-id out, not change it.
+            throw new AmqpFailure(AmqpFailure.NOT_ALLOWED, "a continuation transfer with another delivery-id");
+        }
+        if (!aborted) {
+            append(incoming, payload);
+        }
+        if (more) {
+            return null;
+        }
+        Binary message = null;
+        if (!aborted) {
+            message = whole ? payload : Binary.wrap(incoming.partial.toByteArray());
+        }
+        incoming.partial = null;
+        return new Complete(message, incoming.partialDeliveryId, incoming.partialTransaction,
+                incoming.partialSettled || Boolean.TRUE.equals(transfer.settled()));
+    }
+
+    /** What the first transfer of a delivery says of it. */
+    private static void begin(IncomingLink incoming, Transfer transfer) throws AmqpFailure {
+        if (incoming.credit <= 0) {
+            throw new AmqpFailure(AmqpFailure.NOT_ALLOWED, "a transfer on a link that has no credit");
+        }
+        incoming.partialDeliveryId = transfer.deliveryId();
+        incoming.partialSettled = Boolean.TRUE.equals(transfer.settled());
+        // Part 4, §4.4.1: a message that only arrives if its transaction is committed.
+        incoming.partialTransaction =
+                transfer.state() instanceof TransactionalState transactional ? transactional.txnId() : null;
+    }
+
+    /** Checks the size of a message, and keeps the payload if the message comes in several frames. */
+    private static void append(IncomingLink incoming, Binary payload) throws AmqpFailure {
+        long size = incoming.partial == null ? 0 : incoming.partial.size();
+        if (size + payload.length() > Limits.MAX_MESSAGE_SIZE) {
+            throw new AmqpFailure(AmqpFailure.MESSAGE_SIZE_EXCEEDED,
+                    "a message larger than " + Limits.MAX_MESSAGE_SIZE + " octets");
+        }
+        if (incoming.partial != null) {
+            incoming.partial.writeBytes(payload.array());
+        }
+    }
+
+    /** Counts a delivery, aborted or not; returns the flow that grants more credit, if it is time to. */
+    private Flow useCredit(AmqpSession session, IncomingLink incoming) {
+        incoming.credit--;
+        incoming.deliveryCount = SerialNumbers.add(incoming.deliveryCount, 1);
+        if (incoming.credit > Limits.PRODUCER_CREDIT / 2 && session.incomingWindow > Limits.INCOMING_WINDOW / 2) {
+            return null;
+        }
+        incoming.credit = Limits.PRODUCER_CREDIT;
+        session.incomingWindow = Limits.INCOMING_WINDOW;
+        return sessionFlow(session, incoming.handle, incoming.deliveryCount, incoming.credit, null);
+    }
+
+    /** Does what a message asks and says what became of it. Outside the lock: the broker stores it. */
+    private void settle(AmqpSession session, IncomingLink incoming, Complete delivery) {
+        byte[] message = delivery.message().array();
+        DeliveryState outcome = switch (incoming.kind) {
+            case COORDINATOR -> coordinate(incoming, message);
+            case TEMPORARY -> rejected(AmqpFailure.NOT_ALLOWED,
+                    "this link stands for a temporary destination: messages for it go by a link of their own");
+            case DESTINATION -> store(incoming, message, delivery.transactionId());
+        };
+        Long deliveryId = delivery.deliveryId();
+        if (!delivery.settled() && deliveryId != null) {
+            send(session.channel, new Disposition(true, deliveryId, deliveryId, true, outcome, null));
         }
     }
 

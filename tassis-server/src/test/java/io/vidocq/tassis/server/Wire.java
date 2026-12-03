@@ -85,6 +85,11 @@ final class Wire implements AutoCloseable {
         return ProtocolHeader.parse(in.readNBytes(ProtocolHeader.LENGTH));
     }
 
+    /** The header the other end starts with, when the test stands for a broker. */
+    ProtocolHeader header() throws IOException, AmqpDecodeException {
+        return ProtocolHeader.parse(in.readNBytes(ProtocolHeader.LENGTH));
+    }
+
     void send(Frame frame) throws IOException {
         write(FrameCodec.encode(frame, 0xFFFF_FFFFL));
     }

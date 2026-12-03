@@ -330,17 +330,17 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 ## T-030 · 2026-12-03 · an aborted transfer that says more is not discarded
 
 - **Symptom**: after `transfer(more=true)` and `transfer(more=true, aborted=true)`, the octets of the abandoned delivery stay, and the next message of the link is appended to them: the outcome names delivery 0 and the new message is not received as sent.
-- **Minimal repro**: `OutOfOrderFramesTest.anAbortedTransferThatStillSaysMoreIsDiscarded` (§2.7.5, `aborted`).
+- **Minimal repro**: `TassisServerTest.anAbortedTransferThatStillSaysMoreIsDiscarded` (§2.7.5, `aborted`).
 - **Cause hypothesis**: `AmqpConnection.transfer` returns on `more` before it looks at `aborted`.
-- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+- **Status**: **fixed**. `aborted` now takes precedence over `more`: the delivery is discarded and its payload ignored. The client had the same defect and also did not count an aborted delivery against its link credit; both are fixed (`ClientReassemblyTest.anAbortedTransferThatStillSaysMoreIsDiscardedAndUsesItsCredit`).
 
 
 ## T-031 · 2026-12-03 · a continuation transfer with another delivery-id is accepted
 
 - **Symptom**: the second frame of a delivery names delivery 2 where the first named 1: the message is accepted, where §2.7.5 says it is an error.
-- **Minimal repro**: `OutOfOrderFramesTest.aContinuationWithAnotherDeliveryIdIsRefused`.
+- **Minimal repro**: `TassisServerTest.aContinuationWithAnotherDeliveryIdIsRefused`.
 - **Cause hypothesis**: `AmqpConnection.transfer` reads `delivery-id` on the first frame only.
-- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+- **Status**: **fixed**. The server closes the connection with `amqp:not-allowed`; a continuation may still omit `delivery-id`. The client had the same defect and now ends the connection (`ClientReassemblyTest.aContinuationWithAnotherDeliveryIdEndsTheConnection`).
 
 
 ## T-032 · 2026-12-03 · a non-terminal delivery state gives the message back while the client holds it

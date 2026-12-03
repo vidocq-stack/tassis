@@ -801,29 +801,15 @@ public final class AmqpBrokerConnection implements BrokerConnection {
         if (link == null) {
             return;
         }
-        boolean more = Boolean.TRUE.equals(transfer.more());
-        // A message that came in one frame is the payload of that frame: nothing to put together.
-        boolean whole = link.partial == null && !more;
-        if (link.partial == null) {
-            link.partialId = transfer.deliveryId() == null ? -1 : transfer.deliveryId();
-            link.partialSettled = Boolean.TRUE.equals(transfer.settled());
-            if (!whole) {
-                link.partial = new ByteArrayOutputStream(2 * payload.length());
-            }
-        }
-        if (!whole) {
-            link.partial.writeBytes(payload.array());
-        }
-        if (more) {
+        // §2.7.5: an aborted delivery ends here whatever "more" says, and its payload is ignored.
+        boolean aborted = Boolean.TRUE.equals(transfer.aborted());
+        Binary octets = assemble(link, transfer, payload, aborted);
+        if (octets == null) {
             return;
         }
-        byte[] octets = whole ? payload.array() : link.partial.toByteArray();
         long id = link.partialId;
         boolean settled = link.partialSettled || Boolean.TRUE.equals(transfer.settled());
-        link.partial = null;
-        if (Boolean.TRUE.equals(transfer.aborted())) {
-            return;
-        }
+        // An aborted delivery has used its credit like any other (§2.6.7).
         link.deliveryCount = SerialNumbers.add(link.deliveryCount, 1);
         if (link.credit > 0) {
             link.credit--;
@@ -832,8 +818,12 @@ public final class AmqpBrokerConnection implements BrokerConnection {
             // All the credit is used: there is nothing left for a drain to give up.
             link.draining = false;
         }
+        if (aborted) {
+            // Implicitly settled: there is nothing to answer (§2.7.5).
+            return;
+        }
         try {
-            TassisMessage message = JmsMessageCodec.toJms(AmqpMessage.decode(octets));
+            TassisMessage message = JmsMessageCodec.toJms(AmqpMessage.decode(octets.array()));
             int deliveryCount = message.propertyExists("JMSXDeliveryCount") ? message.getIntProperty("JMSXDeliveryCount") : 1;
             if (link.browsing) {
                 message.markReceived();
@@ -853,6 +843,35 @@ public final class AmqpBrokerConnection implements BrokerConnection {
                         new Rejected(new AmqpError(Symbol.of("amqp:decode-error"), e.getMessage(), null)), null));
             }
         }
+    }
+
+    /**
+     * Adds a frame to the delivery of its link. Returns {@code null} while more of it is to
+     * come, and the octets that came once it has ended, which are of no use if it was aborted.
+     */
+    private static Binary assemble(ReceiverLink link, Transfer transfer, Binary payload, boolean aborted) {
+        boolean more = !aborted && Boolean.TRUE.equals(transfer.more());
+        // A message that came in one frame is the payload of that frame: nothing to put together.
+        boolean whole = link.partial == null && !more;
+        if (link.partial == null) {
+            link.partialId = transfer.deliveryId() == null ? -1 : transfer.deliveryId();
+            link.partialSettled = Boolean.TRUE.equals(transfer.settled());
+            if (!whole) {
+                link.partial = new ByteArrayOutputStream(2 * payload.length());
+            }
+        } else if (transfer.deliveryId() != null && transfer.deliveryId() != link.partialId) {
+            // §2.7.5: a continuation may leave the delivery-id out, not change it. Ends the connection.
+            throw new java.lang.IllegalStateException("the broker sent a continuation transfer with another delivery-id");
+        }
+        if (!whole && !aborted) {
+            link.partial.writeBytes(payload.array());
+        }
+        if (more) {
+            return null;
+        }
+        Binary octets = whole ? payload : Binary.wrap(link.partial.toByteArray());
+        link.partial = null;
+        return octets;
     }
 
     private void disposition(Disposition disposition) {
