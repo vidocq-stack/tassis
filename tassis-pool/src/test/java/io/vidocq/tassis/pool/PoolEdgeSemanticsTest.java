@@ -46,7 +46,7 @@ class PoolEdgeSemanticsTest {
             pool.createContext("bob", "one").close();
             TassisBroker.named(broker).addUser("bob", "two");
 
-            assertThrows(JMSSecurityRuntimeException.class, () -> pool.createContext("bob", "one").close());
+            assertThrows(JMSSecurityRuntimeException.class, () -> pool.createContext("bob", "one"));
         }
     }
 

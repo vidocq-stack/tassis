@@ -143,8 +143,8 @@ class NetworkEdgeSemanticsTest {
             Message received = answering.createConsumer(answering.createQueue("requests")).receive(5_000);
 
             assertInstanceOf(TemporaryQueue.class, received.getJMSReplyTo());
-            assertThrows(JMSException.class,
-                    () -> answering.createConsumer((Queue) received.getJMSReplyTo()).close());
+            Queue replyTo = (Queue) received.getJMSReplyTo();
+            assertThrows(JMSException.class, () -> answering.createConsumer(replyTo));
         }
     }
 

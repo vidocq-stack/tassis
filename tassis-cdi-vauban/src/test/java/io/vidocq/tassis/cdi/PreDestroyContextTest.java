@@ -52,8 +52,9 @@ class PreDestroyContextTest {
             container.requestContext().runInScope(farewell::touch);
 
             try (JMSContext outside = new TassisConnectionFactory(broker).createContext()) {
-                assertThrows(JMSRuntimeException.class,
-                        () -> outside.createProducer().send(Farewell.CREATED.get(), "late"),
+                var producer = outside.createProducer();
+                var temporary = Farewell.CREATED.get();
+                assertThrows(JMSRuntimeException.class, () -> producer.send(temporary, "late"),
                         "the temporary queue outlived the request: its connection was never closed");
             }
         } finally {
