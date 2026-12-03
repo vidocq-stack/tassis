@@ -66,6 +66,7 @@ import org.junit.jupiter.api.Test;
  */
 class NetworkClientTest {
 
+    private static final long SIXTY_DAYS = 60L * 24 * 60 * 60 * 1000;
     private static final long SOON = 5_000;
     private static final long BRIEFLY = 200;
 
@@ -920,6 +921,25 @@ class NetworkClientTest {
                 assertEquals("headline " + i, subscriber.receiveBody(String.class, SOON));
             }
             assertNull(subscriber.receiveNoWait());
+        }
+    }
+
+    // Jakarta Messaging 3.1 §7.8: a time to live is a long; the ttl of an AMQP header is a uint (BUG.md T-026).
+    @Test
+    void aMessageThatLivesSixtyDaysIsSentThroughTheNetwork() {
+        try (JMSContext context = network.createContext()) {
+            Queue queue = context.createQueue("long-lived");
+            context.createProducer().setTimeToLive(SIXTY_DAYS).send(queue, "long lived");
+            assertEquals("long lived", context.createConsumer(queue).receiveBody(String.class, SOON));
+        }
+    }
+
+    @Test
+    void aMessageThatLivesSixtyDaysIsDeliveredToANetworkClient() {
+        try (JMSContext near = inVmContext(); JMSContext far = network.createContext()) {
+            near.createProducer().setTimeToLive(SIXTY_DAYS).send(near.createQueue("long-lived"), "long lived");
+            assertEquals("long lived",
+                    far.createConsumer(far.createQueue("long-lived")).receiveBody(String.class, SOON));
         }
     }
 }
