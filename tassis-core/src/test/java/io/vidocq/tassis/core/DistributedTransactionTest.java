@@ -537,6 +537,19 @@ class DistributedTransactionTest {
         resource.rollback(xid);
     }
 
+    @Test
+    void whatAPreparedBranchRefusesIsReportedWithItsXaCode() throws Exception {
+        resource.start(xid, XAResource.TMNOFLAGS);
+        sendInBranch("one");
+        resource.end(xid, XAResource.TMSUCCESS);
+        resource.prepare(xid);
+
+        assertXa(XAException.XAER_DUPID, () -> resource.start(xid, XAResource.TMNOFLAGS));
+        assertXa(XAException.XAER_PROTO, () -> resource.prepare(xid));
+        assertXa(XAException.XAER_PROTO, () -> resource.commit(xid, true));
+        resource.rollback(xid);
+    }
+
     // ---- transaction timeout ---------------------------------------------------
 
     @Test

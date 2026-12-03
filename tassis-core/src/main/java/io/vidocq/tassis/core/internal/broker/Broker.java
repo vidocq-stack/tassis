@@ -159,6 +159,9 @@ public final class Broker {
         // One view per selector in use by the queue's consumers: see View.
         final Map<Selector, View> views = new HashMap<>();
         int consumers;
+        // The messages taken from here that are neither settled nor given back: held by a
+        // connection or by a prepared branch. A subscription is not deleted while there is one.
+        int held;
         // Set when the queue or subscription is deleted: a message given back then goes nowhere.
         boolean deleted;
         // The earliest expiration among the messages, or Long.MAX_VALUE: when to sweep next.
@@ -578,7 +581,7 @@ public final class Broker {
                 deliver(outgoing, publisher);
             }
             for (BrokerConnection.Delivery delivery : consumed) {
-                connection.unsettled.remove(delivery);
+                settleHeld(connection, delivery);
             }
         } finally {
             lock.unlock();
@@ -660,6 +663,7 @@ public final class Broker {
                 }
             }
             // The deliveries left their connection when the branch was prepared: they are settled.
+            held.consumed.forEach(delivery -> delivery.stored.storage.held--);
             return true;
         } finally {
             lock.unlock();
@@ -678,6 +682,16 @@ public final class Broker {
                 giveBack(delivery);
             }
             return true;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** See {@link BrokerConnection#holdsPrepared}. */
+    boolean holdsPrepared(BrokerConnection.BranchId branch) {
+        lock.lock();
+        try {
+            return prepared.containsKey(branch);
         } finally {
             lock.unlock();
         }
@@ -717,7 +731,7 @@ public final class Broker {
     boolean settle(LocalConnection connection, BrokerConnection.Delivery delivery) {
         lock.lock();
         try {
-            return connection.unsettled.remove(delivery);
+            return settleHeld(connection, delivery);
         } finally {
             lock.unlock();
         }
@@ -727,11 +741,20 @@ public final class Broker {
         lock.lock();
         try {
             for (BrokerConnection.Delivery delivery : deliveries) {
-                connection.unsettled.remove(delivery);
+                settleHeld(connection, delivery);
             }
         } finally {
             lock.unlock();
         }
+    }
+
+    /** Removes a delivery from those the connection holds, if it still does. Under the lock. */
+    private static boolean settleHeld(LocalConnection connection, BrokerConnection.Delivery delivery) {
+        if (!connection.unsettled.remove(delivery)) {
+            return false;
+        }
+        ((Delivery) delivery).stored.storage.held--;
+        return true;
     }
 
     /**
@@ -775,6 +798,7 @@ public final class Broker {
      */
     private static void giveBack(Delivery delivery) {
         Storage storage = delivery.stored.storage;
+        storage.held--;
         if (!storage.deleted) {
             // Delivered once already: its time has come.
             storage.add(delivery.stored, true);
@@ -857,6 +881,7 @@ public final class Broker {
                     + " has active consumers and cannot be changed to another topic or selector");
         }
         // Same name, another topic or selector: the old subscription is deleted and a new one starts.
+        checkNothingHeld(existing, request.name());
         remove(existing);
         return add(connection, request);
     }
@@ -901,7 +926,21 @@ public final class Broker {
         }
     }
 
-    /** Deletes a durable subscription; fails while it has an active consumer (§8.3.5). */
+    /**
+     * Deleting a subscription drops what is given back to it afterwards: refused while a message
+     * received from it is part of a pending transaction or not acknowledged (Session.unsubscribe).
+     */
+    private static void checkNothingHeld(Subscription subscription, String name) throws JMSException {
+        if (subscription.storage.held > 0) {
+            throw new JMSException("durable subscription " + name
+                    + " has messages in a pending transaction or not acknowledged");
+        }
+    }
+
+    /**
+     * Deletes a durable subscription; fails while it has an active consumer or a message of it is
+     * not settled (§8.3.5).
+     */
     void unsubscribe(LocalConnection connection, String name, boolean global) throws JMSException {
         lock.lock();
         try {
@@ -914,6 +953,7 @@ public final class Broker {
             if (subscription.storage.consumers > 0) {
                 throw new JMSException("durable subscription " + name + " has an active consumer");
             }
+            checkNothingHeld(subscription, name);
             remove(subscription);
         } finally {
             lock.unlock();
@@ -1024,6 +1064,7 @@ public final class Broker {
                         Delivery delivery = new Delivery(taken, delivered);
                         if (!settleOnDelivery) {
                             consumer.connection.unsettled.add(delivery);
+                            consumer.storage.held++;
                         }
                         return delivery;
                     }

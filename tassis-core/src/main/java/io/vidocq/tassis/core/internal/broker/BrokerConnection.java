@@ -240,6 +240,14 @@ public interface BrokerConnection {
         throw new JMSException("this transport has no distributed transactions");
     }
 
+    /**
+     * Whether the broker holds a prepared branch of that name. Answers from a closed connection
+     * too, as {@link #commitPrepared} does. A transport without distributed transactions holds none.
+     */
+    default boolean holdsPrepared(BranchId branch) {
+        return false;
+    }
+
     /** The prepared branches the broker holds, whichever connection prepared them. */
     default List<BranchId> preparedBranches() throws JMSException {
         throw new JMSException("this transport has no distributed transactions");

@@ -91,6 +91,9 @@ public sealed class TassisSession implements QueueSession, TopicSession permits 
     private final ReentrantLock work = new ReentrantLock();
     private final List<BrokerConnection.Delivery> unsettled = new ArrayList<>();
     private final List<BrokerConnection.Outgoing> uncommittedSends = new ArrayList<>();
+    // What a listener of a distributed session was given while it worked for no branch: kept apart,
+    // so that a branch started during onMessage does not take it. Guarded by 'work'.
+    private final List<BrokerConnection.Delivery> outsideBranches = new ArrayList<>();
     private volatile boolean closed;
     // Whether the session works for the branches of distributed transactions, and for one now.
     // The second is written under 'work'.
@@ -225,7 +228,11 @@ public sealed class TassisSession implements QueueSession, TopicSession permits 
             if (acknowledgeMode == CLIENT_ACKNOWLEDGE) {
                 delivery.message().onAcknowledge(this::acknowledgeAll);
             }
-            unsettled.add(delivery);
+            if (distributed && !inBranch) {
+                outsideBranches.add(delivery);
+            } else {
+                unsettled.add(delivery);
+            }
         } finally {
             work.unlock();
         }
@@ -266,16 +273,18 @@ public sealed class TassisSession implements QueueSession, TopicSession permits 
     }
 
     /**
-     * Stops answering for the message an automatically acknowledged listener has just been
-     * given, so that the caller decides what becomes of it.
+     * Stops answering for the message a listener has just been given, if the session is the one
+     * to acknowledge it, so that the caller decides what becomes of it. A message that arrived
+     * outside any branch of a distributed session is one, whatever the session works for now.
      *
-     * @return false if the session no longer answers for it, because the listener called recover
-     *         or the session was closed meanwhile: it has then been given back already
+     * @return false if it is not for the session to acknowledge, or if it no longer answers for
+     *         it, because the listener called recover or the session was closed meanwhile: it has
+     *         then been given back already
      */
     private boolean disown(BrokerConnection.Delivery delivery) {
         work.lock();
         try {
-            return unsettled.remove(delivery);
+            return outsideBranches.remove(delivery) || automaticallyAcknowledged() && unsettled.remove(delivery);
         } finally {
             work.unlock();
         }
@@ -285,6 +294,8 @@ public sealed class TassisSession implements QueueSession, TopicSession permits 
     private void giveBackUnsettled() {
         link().redeliver(unsettled);
         unsettled.clear();
+        link().redeliver(outsideBranches);
+        outsideBranches.clear();
     }
 
     TassisConnection connection() {
@@ -563,7 +574,7 @@ public sealed class TassisSession implements QueueSession, TopicSession permits 
             listeningConsumer.set(consumer);
             try {
                 listener.onMessage(message);
-                if (automaticallyAcknowledged() && disown(delivery)) {
+                if (disown(delivery)) {
                     // §6.2.10: acknowledged when the listener has successfully returned.
                     link().settle(delivery);
                 }
@@ -585,7 +596,7 @@ public sealed class TassisSession implements QueueSession, TopicSession permits 
      * modes the session carries on with the next message and the application decides.
      */
     private void listenerFailed(BrokerConnection.Delivery delivery, Throwable failure) {
-        if (!automaticallyAcknowledged() || !disown(delivery)) {
+        if (!disown(delivery)) {
             LOG.log(System.Logger.Level.WARNING, "a message listener threw an exception", failure);
         } else if (delivery.deliveryCount() < connection.maxListenerDeliveries()) {
             LOG.log(System.Logger.Level.WARNING,

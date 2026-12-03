@@ -141,6 +141,11 @@ final class LocalConnection implements BrokerConnection {
     }
 
     @Override
+    public boolean holdsPrepared(BranchId branch) {
+        return broker.holdsPrepared(branch);
+    }
+
+    @Override
     public List<BranchId> preparedBranches() throws JMSException {
         return broker.preparedBranches(this);
     }

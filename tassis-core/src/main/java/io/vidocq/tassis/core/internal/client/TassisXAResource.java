@@ -65,6 +65,9 @@ final class TassisXAResource implements XAResource {
         private State state;
         // Why the branch can only be rolled back, as an XA_RB code; 0 if it can commit.
         private int doomed;
+        // Rolled back by the transaction manager while the session worked for it: nothing is left
+        // to complete, and the branch only stays until the session leaves it.
+        private boolean rolledBack;
         private Thread timer;
 
         private Branch(BranchId id) {
@@ -109,7 +112,7 @@ final class TassisXAResource implements XAResource {
     /** The branch of that name that is not prepared. Under the lock. */
     private Branch known(BranchId id) throws XAException {
         Branch branch = branches.get(id);
-        if (branch == null) {
+        if (branch == null || branch.rolledBack) {
             throw failure(XAException.XAER_NOTA, NO_BRANCH + id + " is in progress on this session");
         }
         return branch;
@@ -125,10 +128,14 @@ final class TassisXAResource implements XAResource {
             if (session.isShut()) {
                 throw failure(XAException.XAER_RMFAIL, "the session is closed");
             }
+            // The transaction manager is done with a branch it rolled back: a new start leaves it.
+            if (associated != null && associated.rolledBack) {
+                drop(associated);
+            }
             Branch branch;
             switch (flags) {
                 case TMNOFLAGS -> {
-                    if (branches.containsKey(id)) {
+                    if (branches.containsKey(id) || session.link().holdsPrepared(id)) {
                         throw failure(XAException.XAER_DUPID, THE_BRANCH + id + " is in progress already");
                     }
                     notAssociated();
@@ -173,6 +180,11 @@ final class TassisXAResource implements XAResource {
         BranchId id = name(xid);
         work.lock();
         try {
+            if (associated != null && associated.rolledBack && associated.id.equals(id)) {
+                int code = associated.doomed;
+                drop(associated);
+                throw failure(code, THE_BRANCH + id + " has been rolled back already");
+            }
             Branch branch = known(id);
             if (flags != TMSUCCESS && flags != TMFAIL && flags != TMSUSPEND) {
                 throw failure(XAException.XAER_INVAL, "end with the flags " + flags);
@@ -199,6 +211,12 @@ final class TassisXAResource implements XAResource {
             session.dissociate(branch.sends, branch.deliveries);
             associated = null;
         }
+    }
+
+    /** Leaves the branch the session works for, drops what it did since, and forgets it. */
+    private void drop(Branch branch) {
+        leave(branch);
+        discard(branch);
     }
 
     // ---- outcome ------------------------------------------------------------
@@ -234,7 +252,8 @@ final class TassisXAResource implements XAResource {
         if (!onePhase) {
             work.lock();
             try {
-                if (branches.containsKey(id)) {
+                Branch branch = branches.get(id);
+                if (branch != null && !branch.rolledBack) {
                     throw failure(XAException.XAER_PROTO, THE_BRANCH + id + " is not prepared");
                 }
             } finally {
@@ -272,6 +291,10 @@ final class TassisXAResource implements XAResource {
      * done. Under the lock.
      */
     private Branch ended(BranchId id) throws XAException {
+        if (!branches.containsKey(id) && session.link().holdsPrepared(id)) {
+            // Not unknown: it is in doubt, and a second phase is the only thing left to ask for.
+            throw failure(XAException.XAER_PROTO, THE_BRANCH + id + " is prepared already");
+        }
         Branch branch = known(id);
         if (branch.state != State.ENDED) {
             throw failure(XAException.XAER_PROTO, "the work of the branch " + id + " is not ended");
@@ -298,16 +321,28 @@ final class TassisXAResource implements XAResource {
         }
     }
 
-    /** Rolls back the branch of that name if it is not prepared, and tells whether it did. */
+    /**
+     * Rolls back the branch of that name if it is not prepared, and tells whether it did. If the
+     * session still works for it, it goes on doing so: what it does from now on must not be sent
+     * or acknowledged as if there were no transaction, and is dropped when it leaves the branch.
+     */
     private boolean rolledBackHere(BranchId id) {
         work.lock();
         try {
             Branch branch = branches.get(id);
-            if (branch == null) {
+            if (branch == null || branch.rolledBack) {
                 return false;
             }
-            leave(branch);
-            discard(branch);
+            if (associated == branch) {
+                undoAssociated(branch);
+                branch.rolledBack = true;
+                if (branch.doomed == 0) {
+                    branch.doomed = XAException.XA_RBROLLBACK;
+                }
+                stopTimer(branch);
+            } else {
+                discard(branch);
+            }
             return true;
         } finally {
             work.unlock();
@@ -327,9 +362,20 @@ final class TassisXAResource implements XAResource {
         branch.deliveries.clear();
     }
 
+    /** Undoes what the branch did so far, and has the session go on working for it. Under the lock. */
+    private void undoAssociated(Branch branch) {
+        session.dissociate(branch.sends, branch.deliveries);
+        undo(branch);
+        session.associate(List.of(), List.of());
+    }
+
     /** Under the lock. */
     private void forget(Branch branch) {
         branches.remove(branch.id);
+        stopTimer(branch);
+    }
+
+    private static void stopTimer(Branch branch) {
         if (branch.timer != null && branch.timer != Thread.currentThread()) {
             branch.timer.interrupt();
         }
@@ -441,14 +487,12 @@ final class TassisXAResource implements XAResource {
     private void expire(Branch branch) {
         work.lock();
         try {
-            if (branches.get(branch.id) != branch) {
+            if (branches.get(branch.id) != branch || branch.rolledBack) {
                 return;
             }
             branch.doomed = XAException.XA_RBTIMEOUT;
             if (associated == branch) {
-                session.dissociate(branch.sends, branch.deliveries);
-                undo(branch);
-                session.associate(List.of(), List.of());
+                undoAssociated(branch);
             } else {
                 undo(branch);
             }

@@ -124,17 +124,20 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 
 ## T-006 · 2026-12-03 · a rollback from outside lets the session send outside the transaction
 
-- **Symptom**: found by reading the code (review of M13-2), not reproduced. If a transaction
+- **Symptom**: found by reading the code (review of M13-2). If a transaction
   manager calls `XAResource.rollback` on a branch the session is still associated with, without
   `end` first and while the application goes on using the session, what it sends afterwards is
   sent at once, and what it receives is acknowledged at once.
-- **Minimal repro**: none yet. `start`, then `rollback` of the same branch from another thread,
-  then a send on the session.
+- **Minimal repro** (reproduced 2026-12-03): `start`, then `rollback` of the same branch,
+  then a send or a receive on the session.
+  `DistributedTransactionEdgeTest.sendAfterAnExternalRollbackDoesNotEscapeTheTransaction` (the message is on the queue at
+  once) and `aReceiveAfterAnExternalRollbackIsNotAcknowledgedAtOnce` (closing the session does
+  not give the message back).
 - **Cause**: `TassisXAResource.rolledBackHere` dissociates the session (`leave`). The timeout of
   the resource itself (`expire`) keeps the session associated; an external rollback does not.
   Present since M13-1. `mansart-transactions` only marks a transaction that times out, from
   what its `MansartTransaction.expire` does, so it is not concerned.
-- **Status**: open.
+- **Status**: **fixed**: the session goes on working for the rolled-back branch; what it does then is dropped. `end` answers `XA_RBROLLBACK`, a new `start` leaves the branch, and the second phase answers `XAER_NOTA`. A transaction manager that calls neither `end` nor `start` leaves the session there.
 
 
 ## T-007 · 2026-12-03 · a deep or long selector overflows the stack
@@ -175,3 +178,69 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 - **Status**: **fixed**: `LikePattern` replaces the regular expression; it only ever goes back to
   the last `%`. A pattern and a value that are both very long still cost the product of their
   lengths under the lock of the broker.
+
+
+## T-009 · 2026-12-03 · a message a listener was processing at `start` joins the branch
+
+- **Symptom**: a message delivered to a listener while the session worked for no branch becomes
+  part of the branch started during `onMessage`. Rolling the branch back redelivers it, although
+  the listener returned successfully; a branch that did nothing itself votes `XA_OK`, not
+  `XA_RDONLY`.
+- **Minimal repro**: a listener on an `XASession`, outside any branch; while `onMessage` runs,
+  `start`; let it return; `end`, `rollback`.
+  `DistributedTransactionEdgeTest.aMessageDeliveredBeforeStartIsNotPartOfTheBranch` and
+  `aBranchThatDidNothingVotesReadOnlyWhateverAListenerWasDoing`.
+- **Cause**: an automatically acknowledged listener delivery waits in `TassisSession.unsettled`
+  until `onMessage` returns. `associate` adds the branch's work to that list without setting
+  aside what is already there, so `dissociate` takes it with the branch. This contradicts "whether
+  a message belongs to a branch is decided when it arrives". Present since M13-1.
+- **Status**: **fixed**: a listener delivery made outside any branch is kept apart (`TassisSession.outsideBranches`) and is acknowledged or redelivered when `onMessage` returns.
+
+
+## T-010 · 2026-12-03 · `unsubscribe` succeeds while a transaction holds a message, which a rollback then loses
+
+- **Symptom**: `Session.unsubscribe` deletes a durable subscription while a message consumed from
+  it is part of a pending transaction. The rollback of a prepared branch then drops the message,
+  also for a subscription created again under the same name. The Javadoc of `unsubscribe` calls
+  this erroneous (a message "part of a pending transaction or has not been acknowledged").
+- **Minimal repro**: durable subscriber, receive in a branch, `end`, `prepare`, close the
+  subscriber, `unsubscribe`, subscribe again, `rollback`: nothing comes back.
+  `DistributedTransactionEdgeTest.aRollbackAfterARefusedUnsubscribeGivesTheMessageBack`,
+  `unsubscribeIsRefusedWhileAPreparedBranchHoldsAMessage`,
+  `unsubscribeIsRefusedWhileAnUnpreparedBranchHoldsAMessage`, and, without XA,
+  `unsubscribeIsRefusedWhileALocalTransactionHoldsAMessage`.
+  The replacement of the subscription by another selector or topic lost the message in the same
+  way (`aDurableSubscriptionIsNotReplacedWhileAPreparedBranchHoldsAMessage`).
+- **Cause**: `Broker.unsubscribe` only looks at the number of consumers; neither the unsettled
+  deliveries of the connections nor `Broker.prepared` are consulted. `Broker.remove` marks the
+  storage deleted, and `giveBack` drops what returns to it. Not specific to XA: local
+  transactions and client-acknowledged sessions are concerned too.
+- **Status**: **fixed**: a queue or subscription counts the messages taken from it that are
+  neither settled nor given back, prepared branches included, and the broker refuses to delete
+  or to replace a durable subscription while there is one. The deletion of a temporary topic
+  still takes its durable subscriptions with it, whatever they hold.
+
+
+## T-011 · 2026-12-03 · `start` accepts the identifier of a prepared branch
+
+- **Symptom**: `start(xid, TMNOFLAGS)` succeeds although the broker holds a prepared branch of
+  that identifier, where `XAER_DUPID` is expected.
+- **Minimal repro**: `start`, send, `end`, `prepare`, then `start` with the same identifier.
+  `DistributedTransactionEdgeTest.startingTheXidOfAPreparedBranchIsADuplicate`.
+- **Cause**: `TassisXAResource.start` only looks at the branches of its own resource, not at
+  `Broker.prepared`. By reading the code, not reproduced: while the second branch exists,
+  `commit(xid, false)` of the prepared one answers `XAER_PROTO`, and `prepare` of the second
+  answers `XA_RBROLLBACK`.
+- **Status**: **fixed**: `start` asks the broker (`holdsPrepared`) and answers `XAER_DUPID`.
+
+
+## T-012 · 2026-12-03 · a prepared branch is reported as unknown to `prepare` and one-phase `commit`
+
+- **Symptom**: `commit(xid, true)` and a second `prepare(xid)` of a prepared branch answer
+  `XAER_NOTA` ("no branch ... is in progress"), where the XA protocol error `XAER_PROTO` is
+  expected. A transaction manager may conclude that the branch is gone while it stays in doubt.
+- **Minimal repro**: `DistributedTransactionEdgeTest.aOnePhaseCommitOfAPreparedBranchIsAProtocolError` and
+  `preparingAPreparedBranchAgainIsAProtocolError`.
+- **Cause**: `TassisXAResource.known` only looks at the unprepared branches of the resource.
+  Present since M13-1.
+- **Status**: **fixed**: `prepare` and one-phase `commit` of a prepared branch answer `XAER_PROTO`.

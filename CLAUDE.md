@@ -196,6 +196,8 @@ session buffers only while it is `inBranch`) and in `TassisXAResource`. Rules:
 - **A branch that timed out stays in the table**, undone and marked: the transaction manager
   must be told, and what the session does for it afterwards must wait for the rollback, never
   be sent as if there were no transaction.
+- **A branch rolled back while the session works for it stays associated** (`Branch.rolledBack`):
+  the same reason. `end` or the next `start` drops it, and what the session did since.
 - **`isSameRM` is true for the resource itself only.** Sharing a branch between sessions would
   put the unprepared branch on the broker's side: a roadmap change, not a fix.
 - The answers to a transaction manager are XA error codes: a new refusal picks its code from
