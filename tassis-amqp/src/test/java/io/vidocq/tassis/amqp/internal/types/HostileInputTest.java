@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.ByteBuffer;
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Random;
@@ -222,15 +223,11 @@ class HostileInputTest {
                 + " f0 00 00 00 05 00 00 00 01 41");
     }
 
-    /** §1.6.24: null is a type an array can have: two octets of data, no exception but ours. */
+    /** §1.6.24: null is a type an array can have: two octets of data, and it is read. */
     @Test
-    void anArrayOfNullsIsReadOrRefused() {
+    void anArrayOfNullsIsRead() throws AmqpDecodeException {
         byte[] array = {(byte) 0xE0, 0x02, 0x01, 0x40};
 
-        try {
-            AmqpDecoder.decode(array);
-        } catch (AmqpDecodeException allowed) {
-            // refusing it is an answer too
-        }
+        assertEquals(AmqpArray.of(AmqpType.NULL, Collections.singletonList(null)), AmqpDecoder.decode(array));
     }
 }

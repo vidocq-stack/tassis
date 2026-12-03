@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -240,6 +241,34 @@ class AmqpTypesTest {
         AmqpArray array = new AmqpArray(Symbol.of("d"), AmqpType.UBYTE, List.of(UByte.of(1), UByte.of(2)));
 
         both(array, "e0 08 02 00 a3 01 64 50 01 02");
+    }
+
+    /** The constructor of null takes no data, so only the count says how many there are. */
+    @Test
+    void anArrayOfNulls() throws AmqpDecodeException {
+        both(AmqpArray.of(AmqpType.NULL, Arrays.asList((Object) null)), "e0 02 01 40");
+        both(AmqpArray.of(AmqpType.NULL, Arrays.asList(null, null, null)), "e0 02 03 40");
+        both(new AmqpArray(Symbol.of("d"), AmqpType.NULL, Arrays.asList(null, null)), "e0 06 02 00 a3 01 64 40");
+        both(AmqpArray.of(AmqpType.ARRAY, List.of(AmqpArray.of(AmqpType.NULL, Arrays.asList((Object) null)))),
+                "e0 0b 01 f0 00 00 00 05 00 00 00 01 40");
+    }
+
+    @Test
+    void onlyAnArrayOfNullsHoldsNull() {
+        List<Object> withNull = Arrays.asList(1, null);
+
+        assertThrows(NullPointerException.class, () -> AmqpArray.of(AmqpType.INT, withNull));
+    }
+
+    @Test
+    void anArrayKeepsItsOwnCopyOfItsNulls() {
+        List<Object> source = new ArrayList<>(Arrays.asList((Object) null));
+        AmqpArray array = AmqpArray.of(AmqpType.NULL, source);
+        source.add(null);
+
+        assertEquals(1, array.elements().size());
+        List<?> elements = array.elements();
+        assertThrows(UnsupportedOperationException.class, elements::clear);
     }
 
     @Test

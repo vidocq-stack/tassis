@@ -281,9 +281,9 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 ## T-024 · 2026-12-03 · an array of nulls makes the decoder throw NullPointerException
 
 - **Symptom**: the octets `e0 02 01 40` (an array of one null) throw `NullPointerException` instead of a value or `AmqpDecodeException`. Over the network the server logs "a defect while serving an AMQP client" and closes with `amqp:internal-error`.
-- **Minimal repro**: `MutatedInputTest.anArrayOfNullsIsReadOrRefused`. The seeded mutations did not find it.
-- **Cause hypothesis**: the compact constructor of `AmqpArray` calls `List.copyOf`, which refuses null elements.
-- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+- **Minimal repro**: `HostileInputTest.anArrayOfNullsIsRead`. The seeded mutations did not find it.
+- **Cause**: confirmed, the compact constructor of `AmqpArray` called `List.copyOf`, which refuses null elements.
+- **Status**: **fixed** (2026-12-03). An array of nulls is read, not refused: null is a type an array can have, and the encoder already wrote one. `AmqpArray` keeps an unmodifiable copy that holds nulls when its element type is `NULL`; the other element types still refuse null. Tests: `AmqpTypesTest.anArrayOfNulls`, `onlyAnArrayOfNullsHoldsNull`, `anArrayKeepsItsOwnCopyOfItsNulls`.
 
 
 ## T-025 · 2026-12-03 · a map message with an empty key makes the codec throw IllegalArgumentException

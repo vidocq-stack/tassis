@@ -19,6 +19,8 @@
  */
 package io.vidocq.tassis.amqp.internal.types;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -31,7 +33,10 @@ import java.util.List;
 public record AmqpArray(Object descriptor, AmqpType elementType, List<?> elements) {
 
     public AmqpArray {
-        elements = List.copyOf(elements);
+        // List.copyOf refuses null, which is what every element of an array of nulls is.
+        elements = elementType == AmqpType.NULL
+                ? Collections.unmodifiableList(new ArrayList<>(elements))
+                : List.copyOf(elements);
     }
 
     public static AmqpArray of(AmqpType elementType, List<?> elements) {
