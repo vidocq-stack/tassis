@@ -306,9 +306,9 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 ## T-027 · 2026-12-03 · sequence numbers and credit do not wrap at 2^32
 
 - **Symptom**: a sending link attached with `initial-delivery-count` 0xFFFFFFFF, or a session begun with `next-outgoing-id` 0xFFFFFFFF, gets `amqp:internal-error` at the first flow that follows a transfer. So does a flow with `delivery-count` and `link-credit` both 0xFFFFFFFF and `echo`. A receiver that grants 0xFFFFFFFF with `drain`, then 10 with `drain`, gets no second answer and its link stops delivering.
-- **Minimal repro**: `OutOfOrderFramesTest.theDeliveryCountOfASendingLinkWraps`, `theTransferIdOfASessionWraps`, `aHugeCreditIsEchoedAsAUint`, `aHugeCreditThatIsDrainedTwiceIsAnsweredTwice`. The wrap of the delivery-id the server assigns was not tried.
-- **Cause hypothesis**: the counters are `long` incremented without a modulus and credit is computed without serial number arithmetic (RFC 1982); `UInt.of` then throws.
-- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+- **Minimal repro**: `TassisServerTest.theDeliveryCountOfASendingLinkWraps`, `theTransferIdOfASessionWraps`, `aHugeCreditIsEchoedAsAUint`, `aHugeCreditThatIsDrainedTwiceIsAnsweredTwice`.
+- **Cause**: the counters were `long` incremented without a modulus and credit and session window were computed without serial number arithmetic (RFC 1982); `UInt.of` then threw. The client (`AmqpBrokerConnection`) did the same arithmetic, and both ends looked up the delivery-ids of a disposition with a numeric `subMap`, which refuses a range that crosses the wrap.
+- **Status**: **fixed**: `SerialNumbers` holds the arithmetic (sum modulo 2^32, what remains of a credit or window, ranges of delivery-ids across the wrap), used by the server and the client. `SerialNumbersTest` covers the wrapped ranges; the wrap of the delivery-id and the wraps on the client side have no end-to-end test, since neither end can be told where to start its own counter, and no scripted broker exists for the client.
 
 
 ## T-028 · 2026-12-03 · a disposition whose last is below its first is an internal error

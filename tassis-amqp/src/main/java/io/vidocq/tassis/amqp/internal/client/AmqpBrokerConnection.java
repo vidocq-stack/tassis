@@ -51,6 +51,7 @@ import io.vidocq.tassis.amqp.internal.transport.FrameCodec;
 import io.vidocq.tassis.amqp.internal.transport.Open;
 import io.vidocq.tassis.amqp.internal.transport.Performative;
 import io.vidocq.tassis.amqp.internal.transport.ProtocolHeader;
+import io.vidocq.tassis.amqp.internal.transport.SerialNumbers;
 import io.vidocq.tassis.amqp.internal.transport.Transfer;
 import io.vidocq.tassis.amqp.internal.transport.Transfers;
 import io.vidocq.tassis.amqp.internal.types.AmqpDecodeException;
@@ -770,7 +771,7 @@ public final class AmqpBrokerConnection implements BrokerConnection {
         // What the broker still accepts, counted from the transfer the client sends next (§2.5.6).
         long brokerNextIncomingId = flow.nextIncomingId() == null ? 0 : flow.nextIncomingId();
         long window = flow.incomingWindow() == null ? WINDOW : flow.incomingWindow();
-        remoteIncomingWindow = Math.max(0, brokerNextIncomingId + window - nextOutgoingId);
+        remoteIncomingWindow = SerialNumbers.remaining(brokerNextIncomingId, window, nextOutgoingId);
         if (flow.handle() == null) {
             // Only ever the echo of a flow the client sent to know the broker has read so far.
             syncsAnswered++;
@@ -780,22 +781,22 @@ public final class AmqpBrokerConnection implements BrokerConnection {
         if (sender != null) {
             long brokerDeliveryCount = flow.deliveryCount() == null ? sender.deliveryCount : flow.deliveryCount();
             long credit = flow.linkCredit() == null ? 0 : flow.linkCredit();
-            sender.credit = Math.max(0, brokerDeliveryCount + credit - sender.deliveryCount);
+            sender.credit = SerialNumbers.remaining(brokerDeliveryCount, credit, sender.deliveryCount);
             return;
         }
         ReceiverLink receiver = receivers.get(flow.handle());
         if (receiver != null && receiver.draining && Boolean.TRUE.equals(flow.drain())
-                && flow.deliveryCount() != null && flow.deliveryCount() == receiver.deliveryCount + receiver.credit) {
+                && flow.deliveryCount() != null && flow.deliveryCount() == SerialNumbers.add(receiver.deliveryCount, receiver.credit)) {
             // §2.6.7: the broker had nothing more for the credit, and has given it up. An answer
             // that does not account for all the credit is that of an earlier drain: ignored.
-            receiver.deliveryCount += receiver.credit;
+            receiver.deliveryCount = SerialNumbers.add(receiver.deliveryCount, receiver.credit);
             receiver.credit = 0;
             receiver.draining = false;
         }
     }
 
     private void transfer(Transfer transfer, Binary payload) {
-        nextIncomingId++;
+        nextIncomingId = SerialNumbers.add(nextIncomingId, 1);
         ReceiverLink link = receivers.get(transfer.handle());
         if (link == null) {
             return;
@@ -823,7 +824,7 @@ public final class AmqpBrokerConnection implements BrokerConnection {
         if (Boolean.TRUE.equals(transfer.aborted())) {
             return;
         }
-        link.deliveryCount++;
+        link.deliveryCount = SerialNumbers.add(link.deliveryCount, 1);
         if (link.credit > 0) {
             link.credit--;
         }
@@ -860,7 +861,7 @@ public final class AmqpBrokerConnection implements BrokerConnection {
             return;
         }
         long last = disposition.last() == null ? disposition.first() : disposition.last();
-        for (Sent waiting : sent.subMap(disposition.first(), true, last, true).values()) {
+        for (Sent waiting : SerialNumbers.range(sent, disposition.first(), last).values()) {
             waiting.state = disposition.state();
             waiting.done = true;
         }
@@ -1213,16 +1214,17 @@ public final class AmqpBrokerConnection implements BrokerConnection {
         if (link.detached) {
             throw new JMSException("the broker ended the link messages are sent by");
         }
-        long id = nextDeliveryId++;
+        long id = nextDeliveryId;
+        nextDeliveryId = SerialNumbers.add(id, 1);
         link.credit--;
-        link.deliveryCount++;
+        link.deliveryCount = SerialNumbers.add(link.deliveryCount, 1);
         Transfer first = new Transfer(link.handle, id, new Binary(AmqpEncoder.encode(id)), 0L, false, null, null,
                 state, null, null, null);
         Sent waiting = new Sent();
         sent.put(id, waiting);
         try {
             for (byte[] frame : Transfers.split(0, first, octets, wire.peerMaxFrameSize)) {
-                nextOutgoingId++;
+                nextOutgoingId = SerialNumbers.add(nextOutgoingId, 1);
                 remoteIncomingWindow--;
                 queue(frame);
             }

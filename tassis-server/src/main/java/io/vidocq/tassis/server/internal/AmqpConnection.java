@@ -52,6 +52,7 @@ import io.vidocq.tassis.amqp.internal.transport.FrameCodec;
 import io.vidocq.tassis.amqp.internal.transport.Open;
 import io.vidocq.tassis.amqp.internal.transport.Performative;
 import io.vidocq.tassis.amqp.internal.transport.ProtocolHeader;
+import io.vidocq.tassis.amqp.internal.transport.SerialNumbers;
 import io.vidocq.tassis.amqp.internal.transport.Transfer;
 import io.vidocq.tassis.amqp.internal.transport.Transfers;
 import io.vidocq.tassis.amqp.internal.types.AmqpDecodeException;
@@ -932,7 +933,7 @@ public final class AmqpConnection {
         while (session.remoteIncomingWindow > 0) {
             byte[] frame = browser.frames.poll();
             if (frame != null) {
-                session.nextOutgoingId++;
+                session.nextOutgoingId = SerialNumbers.add(session.nextOutgoingId, 1);
                 session.remoteIncomingWindow--;
                 queue(frame);
                 continue;
@@ -949,9 +950,10 @@ public final class AmqpConnection {
                 continue;
             }
             // Given its identifier with room for its first frame: identifiers follow the wire.
-            long id = session.nextDeliveryId++;
+            long id = session.nextDeliveryId;
+            session.nextDeliveryId = SerialNumbers.add(id, 1);
             browser.credit--;
-            browser.deliveryCount++;
+            browser.deliveryCount = SerialNumbers.add(browser.deliveryCount, 1);
             Transfer first = new Transfer(browser.handle, id, new Binary(AmqpEncoder.encode(id)), 0L, true, null, null,
                     null, null, null, null);
             browser.frames.addAll(split(session.channel, first, octets));
@@ -959,7 +961,7 @@ public final class AmqpConnection {
         if (browser.draining && browser.frames.isEmpty()
                 && (browser.credit == 0 || browser.next >= browser.messages.size())) {
             // Nothing more to look at: how a client knows it has seen the whole queue (§2.6.7).
-            browser.deliveryCount += browser.credit;
+            browser.deliveryCount = SerialNumbers.add(browser.deliveryCount, browser.credit);
             browser.credit = 0;
             browser.draining = false;
             send(session.channel, sessionFlow(session, browser.handle, browser.deliveryCount, 0L, true));
@@ -1038,7 +1040,7 @@ public final class AmqpConnection {
             // What the client still accepts, counted from the transfer the server sends next (§2.5.6).
             long clientNextIncomingId = flow.nextIncomingId() == null ? session.nextOutgoingId : flow.nextIncomingId();
             session.remoteIncomingWindow =
-                    Math.max(0, clientNextIncomingId + flow.incomingWindow() - session.nextOutgoingId);
+                    SerialNumbers.remaining(clientNextIncomingId, flow.incomingWindow(), session.nextOutgoingId);
             if (flow.handle() != null) {
                 pump = session.outgoing.get(flow.handle());
                 IncomingLink incoming = session.incoming.get(flow.handle());
@@ -1047,7 +1049,7 @@ public final class AmqpConnection {
                     long clientDeliveryCount =
                             flow.deliveryCount() == null ? browser.deliveryCount : flow.deliveryCount();
                     long credit = flow.linkCredit() == null ? 0 : flow.linkCredit();
-                    browser.credit = Math.max(0, clientDeliveryCount + credit - browser.deliveryCount);
+                    browser.credit = SerialNumbers.remaining(clientDeliveryCount, credit, browser.deliveryCount);
                     // Kept until it is answered: the queue may take several flows to be seen.
                     browser.draining = Boolean.TRUE.equals(flow.drain());
                     if (Boolean.TRUE.equals(flow.echo())) {
@@ -1062,7 +1064,7 @@ public final class AmqpConnection {
                     // The receiver's credit is counted from its own view of the delivery-count.
                     long clientDeliveryCount = flow.deliveryCount() == null ? pump.deliveryCount : flow.deliveryCount();
                     long credit = flow.linkCredit() == null ? 0 : flow.linkCredit();
-                    pump.credit = Math.max(0, clientDeliveryCount + credit - pump.deliveryCount);
+                    pump.credit = SerialNumbers.remaining(clientDeliveryCount, credit, pump.deliveryCount);
                     pump.draining = Boolean.TRUE.equals(flow.drain()) && pump.credit > 0;
                     withdrawn = pump.credit == 0 || pump.draining;
                     if (Boolean.TRUE.equals(flow.drain()) && pump.credit == 0 || Boolean.TRUE.equals(flow.echo())) {
@@ -1107,7 +1109,7 @@ public final class AmqpConnection {
             if (pump.closed || !pump.draining) {
                 return;
             }
-            pump.deliveryCount += pump.credit;
+            pump.deliveryCount = SerialNumbers.add(pump.deliveryCount, pump.credit);
             pump.credit = 0;
             pump.draining = false;
             send(pump.session.channel, sessionFlow(pump.session, pump.handle, pump.deliveryCount, 0L, true));
@@ -1139,9 +1141,10 @@ public final class AmqpConnection {
                 changed.awaitUninterruptibly();
             }
             if (!pump.closed && pump.credit > 0) {
-                long id = session.nextDeliveryId++;
+                long id = session.nextDeliveryId;
+                session.nextDeliveryId = SerialNumbers.add(id, 1);
                 pump.credit--;
-                pump.deliveryCount++;
+                pump.deliveryCount = SerialNumbers.add(pump.deliveryCount, 1);
                 if (pump.credit == 0) {
                     pump.draining = false;
                 }
@@ -1164,7 +1167,7 @@ public final class AmqpConnection {
                         // The link is gone: the client drops what it had of this delivery (§2.6.14).
                         break;
                     }
-                    session.nextOutgoingId++;
+                    session.nextOutgoingId = SerialNumbers.add(session.nextOutgoingId, 1);
                     session.remoteIncomingWindow--;
                     queue(frame);
                 }
@@ -1199,8 +1202,7 @@ public final class AmqpConnection {
         lock.lock();
         try {
             // Only what is really unsettled in the range: the range itself may be any size.
-            Map<Long, AmqpSession.Sent> named =
-                    new LinkedHashMap<>(session.unsettled.subMap(disposition.first(), true, last, true));
+            Map<Long, AmqpSession.Sent> named = SerialNumbers.range(session.unsettled, disposition.first(), last);
             // Part 4, §4.4.2: an outcome that only holds if its transaction is committed.
             Transaction transaction =
                     state instanceof TransactionalState transactional ? transactions.get(transactional.txnId()) : null;
@@ -1261,7 +1263,7 @@ public final class AmqpConnection {
                 throw new AmqpFailure(AmqpFailure.UNATTACHED_HANDLE,
                         "no sending link is attached with handle " + transfer.handle());
             }
-            session.nextIncomingId++;
+            session.nextIncomingId = SerialNumbers.add(session.nextIncomingId, 1);
             session.incomingWindow--;
             boolean more = Boolean.TRUE.equals(transfer.more());
             // A message that came in one frame is the payload of that frame: nothing to put together.
@@ -1297,7 +1299,7 @@ public final class AmqpConnection {
             }
             incoming.partial = null;
             incoming.credit--;
-            incoming.deliveryCount++;
+            incoming.deliveryCount = SerialNumbers.add(incoming.deliveryCount, 1);
             if (incoming.credit <= Limits.PRODUCER_CREDIT / 2 || session.incomingWindow <= Limits.INCOMING_WINDOW / 2) {
                 incoming.credit = Limits.PRODUCER_CREDIT;
                 session.incomingWindow = Limits.INCOMING_WINDOW;
