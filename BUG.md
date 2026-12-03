@@ -288,10 +288,10 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 
 ## T-025 · 2026-12-03 · a map message with an empty key makes the codec throw IllegalArgumentException
 
-- **Symptom**: `JmsMessageCodec.toJms` throws `IllegalArgumentException` ("a map entry name must not be null or empty") for an `amqp-value` map with the key `""`. By reading `AmqpConnection.read`, the server then closes the connection with `amqp:internal-error` instead of rejecting the message (not tried over a socket).
-- **Minimal repro**: `MutatedInputTest.aMapBodyWithAnEmptyKeyIsRefusedAsUndecodable`.
-- **Cause hypothesis**: `JmsMessageCodec.toJms` turns only `JMSException` into `AmqpDecodeException`; `MapMessage.setObject` throws the unchecked exception.
-- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+- **Symptom**: `JmsMessageCodec.toJms` threw `IllegalArgumentException` ("a map entry name must not be null or empty") for an `amqp-value` map with the key `""`. Over a socket, the server then closed the connection instead of rejecting the message.
+- **Minimal repro**: `JmsMessageCodecTest.aMapBodyWithAnEmptyKeyIsRefusedAsUndecodable`, and `TassisServerTest.aMapMessageWithAnEmptyKeyIsRejectedAndTheConnectionStays`.
+- **Cause**: `JmsMessageCodec.toJms` turns only `JMSException` into `AmqpDecodeException`; `MapMessage.setObject` throws the unchecked exception.
+- **Status**: **fixed** (2026-12-03). The codec refuses an entry whose name is empty with `AmqpDecodeException`, so the transfer is rejected with `amqp:decode-error` and the connection stays. A key that is not a string and whose text is empty (an empty symbol) is covered too. A review of the other calls `toJms` makes with decoded data found no other unchecked exception.
 
 
 ## T-026 · 2026-12-03 · a time to live above about 49.7 days breaks sending, and loses messages

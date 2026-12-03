@@ -411,19 +411,7 @@ public final class JmsMessageCodec {
                 object.setSerialized(serialized.length == 0 ? null : serialized);
                 return object;
             case TYPE_MAP:
-                TassisMapMessage map = new TassisMapMessage();
-                if (value instanceof Map<?, ?> entries) {
-                    for (Map.Entry<?, ?> entry : entries.entrySet()) {
-                        Object item = toJmsValue(entry.getValue());
-                        if (item == UNSUPPORTED) {
-                            throw new AmqpDecodeException("a map message cannot hold the value of " + entry.getKey());
-                        }
-                        map.setObject(String.valueOf(entry.getKey()), item);
-                    }
-                } else if (value != null || !body.isEmpty()) {
-                    throw new AmqpDecodeException("a map message whose body is no map");
-                }
-                return map;
+                return mapBody(value, body);
             case TYPE_STREAM:
                 TassisStreamMessage stream = new TassisStreamMessage();
                 List<Object> fields = new ArrayList<>();
@@ -449,6 +437,28 @@ public final class JmsMessageCodec {
             default:
                 throw new AmqpDecodeException("unknown JMS message type " + type);
         }
+    }
+
+    private static TassisMapMessage mapBody(Object value, List<Section> body)
+            throws JMSException, AmqpDecodeException {
+        TassisMapMessage map = new TassisMapMessage();
+        if (value instanceof Map<?, ?> entries) {
+            for (Map.Entry<?, ?> entry : entries.entrySet()) {
+                Object item = toJmsValue(entry.getValue());
+                if (item == UNSUPPORTED) {
+                    throw new AmqpDecodeException("a map message cannot hold the value of " + entry.getKey());
+                }
+                String name = String.valueOf(entry.getKey());
+                if (name.isEmpty()) {
+                    // Legal in an AMQP map; setObject would throw an unchecked exception.
+                    throw new AmqpDecodeException("a map message cannot hold an entry with an empty name");
+                }
+                map.setObject(name, item);
+            }
+        } else if (value != null || !body.isEmpty()) {
+            throw new AmqpDecodeException("a map message whose body is no map");
+        }
+        return map;
     }
 
     /** The octets of a body made of data sections, which are one body whatever their number. */

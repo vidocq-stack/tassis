@@ -499,6 +499,21 @@ class TassisServerTest {
         }
     }
 
+    @Test
+    void aMapMessageWithAnEmptyKeyIsRejectedAndTheConnectionStays() throws Exception {
+        try (Wire wire = connect().ready()) {
+            wire.attachSender(0, "orders");
+
+            wire.transfer(0, 0, AmqpMessage.ofBody(new AmqpValue(Map.of("", "value"))));
+
+            Rejected rejected = assertInstanceOf(Rejected.class, wire.expect(Disposition.class).state());
+            assertEquals(Symbol.of("amqp:decode-error"), rejected.error().condition());
+            // and the connection and its link go on
+            wire.transfer(0, 1, text("fine"));
+            assertEquals(new Accepted(), wire.expect(Disposition.class).state());
+        }
+    }
+
     // ---- receiving ----------------------------------------------------------------
 
     @Test
