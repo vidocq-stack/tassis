@@ -21,19 +21,13 @@ package io.vidocq.tassis.cdi.internal;
 
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.RequestScoped;
-import jakarta.enterprise.inject.Any;
-import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
-import jakarta.inject.Named;
 import jakarta.jms.ConnectionFactory;
 import jakarta.jms.JMSContext;
-import jakarta.jms.JMSRuntimeException;
-import java.lang.annotation.Annotation;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -47,9 +41,6 @@ import java.util.concurrent.locks.ReentrantLock;
  */
 @RequestScoped
 public class RequestContexts {
-
-    @Inject
-    Instance<ConnectionFactory> factories;
 
     @Inject
     SettingsFactories settings;
@@ -78,42 +69,17 @@ public class RequestContexts {
 
     private JMSContext create(ContextKey key) {
         ConnectionFactory factory = factory(key.factory());
+        // §12.3: no local transaction and no client acknowledgement on an injected context.
+        int mode = key.sessionMode() == JMSContext.DUPS_OK_ACKNOWLEDGE ? key.sessionMode()
+                : JMSContext.AUTO_ACKNOWLEDGE;
         return key.userName() == null
-                ? factory.createContext(key.sessionMode())
-                : factory.createContext(key.userName(), key.password(), key.sessionMode());
+                ? factory.createContext(mode)
+                : factory.createContext(key.userName(), key.password(), mode);
     }
 
-    /**
-     * The connection factory of that name, or the default one for {@code null}: a bean the
-     * application supplies, and otherwise the factory the settings describe
-     * ({@link SettingsFactories}).
-     *
-     * <p>A named factory is the {@code ConnectionFactory} bean with {@code @Named(name)}. The
-     * default factory is the {@code ConnectionFactory} bean without {@code @Named}: a bean that
-     * only has {@code @Named} also has {@code @Default} for CDI, but it was given a name to be
-     * asked for by that name.
-     */
+    /** The connection factory of that name: see {@link SettingsFactories#resolve}. */
     ConnectionFactory factory(String name) {
-        List<Instance.Handle<ConnectionFactory>> supplied = new ArrayList<>();
-        for (Instance.Handle<ConnectionFactory> handle : factories.select(Any.Literal.INSTANCE).handles()) {
-            String beanName = null;
-            for (Annotation qualifier : handle.getBean().getQualifiers()) {
-                if (qualifier instanceof Named named) {
-                    beanName = named.value();
-                }
-            }
-            if (Objects.equals(beanName, name)) {
-                supplied.add(handle);
-            }
-        }
-        if (supplied.size() > 1) {
-            throw new JMSRuntimeException("several ConnectionFactory beans match "
-                    + (name == null ? "the default connection factory" : "@JMSConnectionFactory(\"" + name + "\")"));
-        }
-        if (supplied.size() == 1) {
-            return supplied.get(0).get();
-        }
-        return settings.named(name);
+        return settings.resolve(name);
     }
 
     /**

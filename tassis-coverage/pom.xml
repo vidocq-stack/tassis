@@ -58,12 +58,23 @@
         </dependency>
         <dependency>
             <groupId>io.vidocq.tassis</groupId>
+            <artifactId>tassis-jta</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.vidocq.tassis</groupId>
             <artifactId>tassis-cdi-vauban</artifactId>
             <version>${project.version}</version>
         </dependency>
         <dependency>
             <groupId>io.vidocq.tassis</groupId>
             <artifactId>tassis-cdi-vauban-module-it</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.vidocq.tassis</groupId>
+            <artifactId>tassis-jta-module-it</artifactId>
             <version>${project.version}</version>
             <scope>test</scope>
         </dependency>

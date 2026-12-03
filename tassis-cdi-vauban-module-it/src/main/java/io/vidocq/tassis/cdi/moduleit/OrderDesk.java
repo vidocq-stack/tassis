@@ -35,7 +35,7 @@ public class OrderDesk {
 
     @Inject
     @JMSConnectionFactory("audit")
-    @JMSSessionMode(JMSContext.CLIENT_ACKNOWLEDGE)
+    @JMSSessionMode(JMSContext.DUPS_OK_ACKNOWLEDGE)
     JMSContext audit;
 
     public void place(String order) {

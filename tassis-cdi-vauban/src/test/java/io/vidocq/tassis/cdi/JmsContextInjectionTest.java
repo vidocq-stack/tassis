@@ -187,7 +187,8 @@ class JmsContextInjectionTest {
 
             container.requestContext().runInScope(() -> {
                 assertEquals(JMSContext.AUTO_ACKNOWLEDGE, orders.context.getSessionMode());
-                assertEquals(JMSContext.CLIENT_ACKNOWLEDGE, orders.clientAcknowledged.getSessionMode());
+                // §12.3: client acknowledgement is ignored on an injected context.
+                assertEquals(JMSContext.AUTO_ACKNOWLEDGE, orders.clientAcknowledged.getSessionMode());
                 assertEquals(JMSContext.AUTO_ACKNOWLEDGE, orders.withCredentials.getSessionMode());
             });
         }

@@ -68,6 +68,10 @@
         <jakarta.cdi.version>4.1.0</jakarta.cdi.version>
         <jakarta.inject.version>2.0.1</jakarta.inject.version>
         <jakarta.annotation.version>3.0.0</jakarta.annotation.version>
+        <!-- JTA enlistment (tassis-jta): the API only; Mansart is the proof, in test scope -->
+        <jakarta.transaction.version>2.0.1</jakarta.transaction.version>
+        <jakarta.interceptor.version>2.2.0</jakarta.interceptor.version>
+        <mansart.version>0.4.0-SNAPSHOT</mansart.version>
         <!-- Vidocq upstream, by property so that a cross-repo PR can override it -->
         <vauban.version>0.4.0-SNAPSHOT</vauban.version>
 
@@ -98,6 +102,8 @@
         <module>tassis-server</module>
         <module>tassis-pool</module>
         <module>tassis-cdi-vauban</module>
+        <module>tassis-jta</module>
+        <module>tassis-jta-module-it</module>
         <module>tassis-cdi-vauban-module-it</module>
         <module>tassis-examples</module>
     </modules>
@@ -109,6 +115,34 @@
                 <groupId>jakarta.jms</groupId>
                 <artifactId>jakarta.jms-api</artifactId>
                 <version>${jakarta.jms.version}</version>
+            </dependency>
+
+            <!-- Jakarta Transactions, and its Vidocq implementation for the tests -->
+            <dependency>
+                <groupId>jakarta.transaction</groupId>
+                <artifactId>jakarta.transaction-api</artifactId>
+                <version>${jakarta.transaction.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vidocq.mansart</groupId>
+                <artifactId>mansart-transactions-core</artifactId>
+                <version>${mansart.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>io.vidocq.mansart</groupId>
+                <artifactId>mansart-transactions-cdi</artifactId>
+                <version>${mansart.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vidocq.mansart</groupId>
+                <artifactId>mansart-transactions-jdbc</artifactId>
+                <version>${mansart.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>jakarta.interceptor</groupId>
+                <artifactId>jakarta.interceptor-api</artifactId>
+                <version>${jakarta.interceptor.version}</version>
             </dependency>
 
             <!-- CDI -->
@@ -167,6 +201,11 @@
             <dependency>
                 <groupId>io.vidocq.tassis</groupId>
                 <artifactId>tassis-pool</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vidocq.tassis</groupId>
+                <artifactId>tassis-jta</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

@@ -83,7 +83,7 @@ class JmsContextInjectionModulePathTest {
             });
 
             assertEquals("42", order.get());
-            assertEquals(JMSContext.CLIENT_ACKNOWLEDGE, auditMode.get(), "@JMSSessionMode was read");
+            assertEquals(JMSContext.DUPS_OK_ACKNOWLEDGE, auditMode.get(), "@JMSSessionMode was read");
         }
 
         try (JMSContext outside = new TassisConnectionFactory(broker + "-audit").createContext()) {

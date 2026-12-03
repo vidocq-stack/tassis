@@ -120,3 +120,18 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 - **Status**: **fixed** in the test: `resetTheNextClient` reads the first octet the client
   sends, the start of its ClientHello, before it resets the connection, so the reset always
   falls inside the handshake. The read gives up after 10 s, so the test cannot hang.
+
+
+## T-006 · 2026-12-03 · a rollback from outside lets the session send outside the transaction
+
+- **Symptom**: found by reading the code (review of M13-2), not reproduced. If a transaction
+  manager calls `XAResource.rollback` on a branch the session is still associated with, without
+  `end` first and while the application goes on using the session, what it sends afterwards is
+  sent at once, and what it receives is acknowledged at once.
+- **Minimal repro**: none yet. `start`, then `rollback` of the same branch from another thread,
+  then a send on the session.
+- **Cause**: `TassisXAResource.rolledBackHere` dissociates the session (`leave`). The timeout of
+  the resource itself (`expire`) keeps the session associated; an external rollback does not.
+  Present since M13-1. `mansart-transactions` only marks a transaction that times out, from
+  what its `MansartTransaction.expire` does, so it is not concerned.
+- **Status**: open.

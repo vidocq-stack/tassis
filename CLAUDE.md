@@ -103,7 +103,7 @@ a milestone.
    (M10 is abandoned). Do not start on them without a roadmap change. XA (ROADMAP M13-1) is
    in `tassis-core`, which needs only the JDK module `java.transaction.xa` for it; JTA
    (M13-2) stays out of `tassis-core`'s dependencies, and depends on the `jakarta.transaction`
-   API alone, never on a transaction manager.
+   API, never on a transaction manager.
    **Authorization** is out of scope too: a broker authenticates (M11.1) and gives every user
    the same rights.
 7. **JUnit 6** (`org.junit:junit-bom`, managed by `vidocq-parent`) for all tests — no Mockito;
@@ -253,7 +253,7 @@ equal keys share a context within a request. Rules:
   `io.vidocq.tassis.cdi.app`, the only one surefire opens.
 - **A request may run on several threads** (structured subtasks inherit its scope):
   `RequestContexts` guards its map with a lock, and its `@PreDestroy` logs instead of throwing.
-- **Factory resolution is in `RequestContexts.factory`**: a `ConnectionFactory` bean of the
+- **Factory resolution is in `SettingsFactories.resolve`**: a `ConnectionFactory` bean of the
   application, else `SettingsFactories`, an application-scoped bean that builds each factory
   once from the system properties. This is the only place where Tassis reads system
   properties by itself.
@@ -262,6 +262,15 @@ equal keys share a context within a request. Rules:
   there and nowhere else; a bean the application supplies is used as it is.
 - A change here is proven twice: `JmsContextInjectionTest`, and the module-path vehicle
   `tassis-cdi-vauban-module-it`, which must keep passing with nothing opened.
+
+## Jakarta Transactions (`tassis-jta`)
+
+- Depends on the `jakarta.transaction` API, never on a transaction manager; CDI and `tassis-cdi-vauban` are `requires
+  static`, so `TassisJta` never names a class that needs them (`TassisJtaCdi` is apart).
+- **Closing an XA session discards its unprepared branch**: every close inside a transaction
+  waits for the completion (`DeferredClose`).
+- `JtaConnection`, `JtaSession` and `JtaContext` only delegate or refuse. A new method of those
+  interfaces is one delegation there.
 
 ## AMQP 1.0 (`tassis-amqp`)
 

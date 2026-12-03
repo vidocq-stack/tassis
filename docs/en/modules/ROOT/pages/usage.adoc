@@ -198,7 +198,7 @@ session.createProducer(queue).send(session.createTextMessage("one"));
 
 `createXAContext()` gives the same in the simplified API, and `createXAQueueConnection()` and `createXATopicConnection()` the variants by domain. `DistributedHello`, in `tassis-examples`, plays a whole transaction in two phases by hand.
 
-An application does not usually call the `XAResource` itself. This milestone delivers the resource; enlisting it in a Jakarta Transactions transaction (`@Transactional`, `UserTransaction`) is milestone M13-2, and until then an application that wants it hands the resource to its transaction manager with `Transaction.enlistResource`.
+An application does not usually call the `XAResource` itself: <<jta>> does it.
 
 * **The transaction manager decides.** `commit` and `rollback` on the session, or on the context, throw `TransactionInProgressException`.
 * **Outside a transaction the session sends at once** and acknowledges what it receives, like an automatically acknowledged one.
@@ -210,6 +210,28 @@ An application does not usually call the `XAResource` itself. This milestone del
 WARNING: A prepared branch is in memory, like the messages. If the JVM of the broker stops between the two phases, the branch is lost: what it consumed is lost with the broker's messages, and what it sent was never sent. Two-phase commit protects a Tassis transaction against the failure of the other resources and of the transaction manager, not against the loss of the broker.
 
 A broker of the network has no distributed transactions: `createXAConnection()` on a factory of one throws `JMSException`. See xref:reference.adoc#limits[Limits].
+
+[#jta]
+== Jakarta Transactions
+
+`io.vidocq.tassis:tassis-jta` enlists Tassis in the transaction of the application, so that `@Transactional` and `UserTransaction` cover messages (§12.3). It needs a transaction manager the application brings, `mansart-transactions` for instance, and a broker of the JVM.
+
+[source,java]
+----
+ConnectionFactory factory = TassisJta.over(new TassisConnectionFactory("orders"), transactionManager);
+
+userTransaction.begin();
+try (JMSContext context = factory.createContext()) {
+    context.createProducer().send(context.createQueue("orders"), "42");
+}
+userTransaction.commit();   // sent now
+----
+
+* **Inside a transaction**, what is created takes part in it: the session parameters are ignored, `commit`, `rollback` and `recover` are refused, and closing waits for the end of the transaction.
+* **Outside a transaction**, `SESSION_TRANSACTED` and `CLIENT_ACKNOWLEDGE` give `AUTO_ACKNOWLEDGE`.
+* **A broker of the network is refused** in a transaction, as is a pool: nothing is ever sent outside the transaction instead.
+
+For an injected `JMSContext`, register `TassisJtaCdi.BEANS` beside `TassisCdi.BEANS` and provide a `TransactionManager` bean. Inside a transaction, with or without a request, the injection points of one factory and one user then share a context of that transaction (§12.4.4), closed when it completes.
 
 == Redelivery
 

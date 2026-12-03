@@ -17,6 +17,8 @@ For contributors: where the code lives and the rules it obeys. Users do not need
 | `tassis-pool` | `TassisConnectionPool`: a connection factory that keeps the connections to the broker and lends them. See <<pool>>.
 | `tassis-cdi-vauban` | The injection of `JMSContext`: a producer, a request-scoped holder of the contexts of a request, and the facade that is injected. See <<injection>>.
 | `tassis-cdi-vauban-module-it` | The proof of the above on the module path: an application module whose beans are processed at build time. Never published.
+| `tassis-jta` | The enlistment of sessions in Jakarta Transactions: the factory wrapper, and the contexts of a transaction for the injected `JMSContext`.
+| `tassis-jta-module-it` | A message and a database row committed and rolled back in one transaction, on the module path. Never published.
 | `tassis-bench` | Placeholder without sources. JMH benchmarks are milestone M12.
 | `tassis-examples` | The examples of xref:getting-started.adoc[Getting started], compiled and run by the build.
 | `tassis-tck` | The runner of the official TCK. It joins the reactor only under the `tck` Maven profile, runs on the class path and is never published. See xref:tck.adoc[TCK status].

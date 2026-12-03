@@ -66,6 +66,10 @@ Each delivery hands the application its own read-only copy of the message, with 
 
 Within a queue or a subscription, messages are delivered by priority, highest first, then in the order the broker received them.
 
+== Jakarta Transactions
+
+Alone, Tassis knows its own local transactions and the XA resource of the broker of the JVM. With `tassis-jta`, a context or session created while a transaction of the transaction manager is in progress takes part in it: what it sends and receives is committed or rolled back with the rest of that transaction. See xref:usage.adoc#jta[Jakarta Transactions].
+
 == Threading model
 
 A session and what it creates (producers, consumers, messages) are meant to be used by one thread at a time, as the specification says. Tassis adds the following.

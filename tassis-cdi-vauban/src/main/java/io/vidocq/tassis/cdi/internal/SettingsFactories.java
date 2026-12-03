@@ -19,6 +19,13 @@
  */
 package io.vidocq.tassis.cdi.internal;
 
+import jakarta.jms.JMSRuntimeException;
+import java.util.Objects;
+import java.lang.annotation.Annotation;
+import jakarta.inject.Named;
+import jakarta.inject.Inject;
+import jakarta.enterprise.inject.Instance;
+import jakarta.enterprise.inject.Any;
 import io.vidocq.tassis.core.TassisConnectionFactory;
 import io.vidocq.tassis.pool.TassisConnectionPool;
 import jakarta.annotation.PreDestroy;
@@ -44,6 +51,9 @@ import java.util.concurrent.locks.ReentrantLock;
 @ApplicationScoped
 public class SettingsFactories {
 
+    @Inject
+    Instance<ConnectionFactory> beans;
+
     /** Guards the two collections. Held while a factory is built, which connects to nothing. */
     private final ReentrantLock lock = new ReentrantLock();
 
@@ -53,6 +63,39 @@ public class SettingsFactories {
     private final List<TassisConnectionPool> pools = new ArrayList<>();
 
     private boolean closed;
+
+    /**
+     * The connection factory of that name, or the default one for {@code null}: a bean the
+     * application supplies, and otherwise the factory the settings describe
+     * ({@link #named}).
+     *
+     * <p>A named factory is the {@code ConnectionFactory} bean with {@code @Named(name)}. The
+     * default factory is the {@code ConnectionFactory} bean without {@code @Named}: a bean that
+     * only has {@code @Named} also has {@code @Default} for CDI, but it was given a name to be
+     * asked for by that name.
+     */
+    ConnectionFactory resolve(String name) {
+        List<Instance.Handle<ConnectionFactory>> supplied = new ArrayList<>();
+        for (Instance.Handle<ConnectionFactory> handle : beans.select(Any.Literal.INSTANCE).handles()) {
+            String beanName = null;
+            for (Annotation qualifier : handle.getBean().getQualifiers()) {
+                if (qualifier instanceof Named named) {
+                    beanName = named.value();
+                }
+            }
+            if (Objects.equals(beanName, name)) {
+                supplied.add(handle);
+            }
+        }
+        if (supplied.size() > 1) {
+            throw new JMSRuntimeException("several ConnectionFactory beans match "
+                    + (name == null ? "the default connection factory" : "@JMSConnectionFactory(\"" + name + "\")"));
+        }
+        if (supplied.size() == 1) {
+            return supplied.get(0).get();
+        }
+        return named(name);
+    }
 
     /** The factory of that name, or the default one for {@code null}. */
     ConnectionFactory named(String name) {

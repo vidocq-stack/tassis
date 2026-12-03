@@ -19,7 +19,9 @@
  */
 package io.vidocq.tassis.cdi.internal;
 
+import io.vidocq.tassis.cdi.spi.TransactionContexts;
 import jakarta.enterprise.context.Dependent;
+import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.Produces;
 import jakarta.enterprise.inject.spi.InjectionPoint;
 import jakarta.jms.JMSContext;
@@ -39,7 +41,10 @@ public class JmsContextProducer {
      */
     @Produces
     @Dependent
-    public JMSContext produce(InjectionPoint injectionPoint, RequestContexts contexts) {
-        return new InjectedJMSContext(ContextKey.of(injectionPoint.getAnnotated()), contexts);
+    public JMSContext produce(InjectionPoint injectionPoint, RequestContexts contexts,
+            SettingsFactories settings, Instance<TransactionContexts> transactions) {
+        ContextKey key = ContextKey.of(injectionPoint.getAnnotated());
+        return new InjectedJMSContext(key, contexts, settings,
+                transactions.isResolvable() ? transactions.get() : null);
     }
 }

@@ -15,7 +15,7 @@
 | Authentication | A user registry on each broker, administered with `TassisBroker` (M11.1). A broker is open until a first user is declared, then secured for good. No authorization: every user has the same rights. |
 | Persistence | **In-memory, by decision** (2026-10-10): messages live in the broker's memory, in `Broker.Storage`, and the broker writes nothing to the file system. No store SPI exists. The journal that M10 planned is abandoned. |
 | Integrations | **CDI through Vauban** only (`JMSContext` injection, M9). |
-| Transactions | **Local transactions** in `tassis-core` (M3). **XA** for the broker of the JVM in `tassis-core` too (M13-1), which needs only the JDK module `java.transaction.xa`. **JTA enlistment** is M13-2, outside `tassis-core`, on the `jakarta.transaction` API alone. |
+| Transactions | **Local transactions** in `tassis-core` (M3). **XA** for the broker of the JVM in `tassis-core` too (M13-1), which needs only the JDK module `java.transaction.xa`. **JTA enlistment** is M13-2, outside `tassis-core`, on the `jakarta.transaction` API and no transaction manager. |
 | Out of scope | A `vidocq` runtime extension, CDI message listeners (MDB substitute), persistence on the file system. Not on this roadmap. |
 | Zero third-party dependency | `tassis-core` compiles against `jakarta.jms-api` only. |
 | Virtual threads | No `synchronized` around blocking calls, no `ThreadLocal`. Session delivery runs on virtual threads. |
@@ -1342,7 +1342,7 @@ Settled on 2026-10-13:
 - **The broker of the JVM first.** AMQP 1.0 has no `prepare` (see M11.3), so XA through the
   network would be an extension only Tassis understands at both ends. It is not decided, and
   has no slice: the factory of a broker of the network refuses.
-- **The JTA part depends on the `jakarta.transaction` API alone**, `provided`, and receives its
+- **The JTA part depends on the `jakarta.transaction` API, not on a transaction manager**, `provided`, and receives its
   `TransactionManager` from CDI. A brick never depends on the implementation of another
   (workspace `AGENTS.md`): `mansart-transactions` is a test dependency, the proof, and the
   working name `tassis-transactions-mansart` is dropped.
@@ -1398,18 +1398,27 @@ pays nothing for it (`BENCH.md`, BENCH-20261013-02).
   but what the session does for it afterwards is held until the transaction manager rolls it
   back or the session closes.
 
-#### M13-2 — JTA enlistment, and the injected context in a transaction
+#### M13-2 — JTA enlistment, and the injected context in a transaction ✅
 
-- [ ] JTA enlistment: a session created inside a transaction enlists its `XAResource` with the
-      `TransactionManager`, so `@Transactional` and `UserTransaction` cover its sends and
-      receives; §12.3 for the session parameters that are then ignored
-- [ ] `JMSContext` injection (M9) inside a transaction: the `@TransactionScoped` context of §12.4.4
-- [ ] The proof with `mansart-transactions` and a database: a message and a row committed
-      together, and rolled back together
+- [x] JTA enlistment: `TassisJta.over(factory, transactionManager)`; what is created inside a
+      transaction enlists its `XAResource`, ignores the session parameters (§12.3) and is
+      closed after the completion
+- [x] `JMSContext` injection inside a transaction: one context per transaction (§12.4.4)
+- [x] The proof with `mansart-transactions` and a database (`tassis-jta-module-it`): a message
+      and a row committed together, and rolled back together
 
-**Depends on:** M9 for the injected context, M13-1 for the resource. To be opened in plan mode:
-where the enlistment lives (a module of its own, or `tassis-cdi-vauban`), and how an XA
-connection is obtained where the injected contexts take theirs from a pool.
+Choices and limits:
+
+- **A module of its own, `tassis-jta`**, on the `jakarta.transaction` API. It reaches the
+  injected contexts through an interface `tassis-cdi-vauban` exports to it only.
+- **No `@TransactionScoped` bean**: Tassis keeps the contexts by transaction itself, with a
+  `Synchronization`.
+- **`SESSION_TRANSACTED` and `CLIENT_ACKNOWLEDGE` on an injected context now give
+  `AUTO_ACKNOWLEDGE`** (§12.3), which changes what M9 delivered.
+- **A session of the application is enlisted at its creation only**: the specification keeps it
+  usable in later transactions, which is not delivered.
+- **A factory that is not an `XAConnectionFactory`, or reaches the network, is refused** inside
+  a transaction.
 
 ## Known risks
 

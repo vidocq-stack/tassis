@@ -19,6 +19,7 @@
  */
 package io.vidocq.tassis.cdi.internal;
 
+import io.vidocq.tassis.cdi.spi.TransactionContexts;
 import jakarta.jms.BytesMessage;
 import jakarta.jms.ConnectionMetaData;
 import jakarta.jms.Destination;
@@ -52,13 +53,31 @@ final class InjectedJMSContext implements JMSContext {
     private final ContextKey key;
     private final RequestContexts contexts;
 
-    InjectedJMSContext(ContextKey key, RequestContexts contexts) {
+    private final SettingsFactories factories;
+    private final TransactionContexts transactions;
+
+    /** @param transactions {@code null} if the application has no Jakarta Transactions */
+    InjectedJMSContext(ContextKey key, RequestContexts contexts, SettingsFactories factories,
+            TransactionContexts transactions) {
         this.key = key;
         this.contexts = contexts;
+        this.factories = factories;
+        this.transactions = transactions;
     }
 
-    /** The context of the request in progress; fails if there is no request. */
+    /**
+     * The context of the transaction in progress, or else of the request in progress; fails if
+     * there is neither. The session mode does not count inside a transaction (§12.3).
+     */
     private JMSContext context() {
+        if (transactions != null) {
+            JMSContext current = transactions.current(
+                    new ContextKey(key.factory(), key.userName(), key.password(), JMSContext.SESSION_TRANSACTED),
+                    () -> factories.resolve(key.factory()), key.userName(), key.password());
+            if (current != null) {
+                return current;
+            }
+        }
         return contexts.get(key);
     }
 

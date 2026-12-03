@@ -29,6 +29,9 @@ Not released: build from source (see xref:getting-started.adoc[Getting started])
 
 | `io.vidocq.tassis:tassis-cdi-vauban:{project-version}`
 | The injection of `JMSContext` with CDI, for an application on Vauban. Declared in addition to `tassis-core` by the applications that inject. See xref:usage.adoc#injection[Usage].
+
+| `io.vidocq.tassis:tassis-jta:{project-version}`
+| The enlistment of sessions in Jakarta Transactions. Declared in addition to `tassis-core` by an application that sends or receives in a transaction of a transaction manager. See xref:usage.adoc#jta[Usage].
 |===
 
 == Java modules
@@ -54,9 +57,12 @@ Not released: build from source (see xref:getting-started.adoc[Getting started])
 
 | `io.vidocq.tassis.cdi.vauban`
 | `requires transitive io.vidocq.tassis.core`, `requires static` the CDI, injection and annotation APIs and `io.vidocq.vauban.api`, `exports io.vidocq.tassis.cdi`, and provides a `VaubanComponentProvider`. No package is opened.
+
+| `io.vidocq.tassis.jta`
+| `requires transitive io.vidocq.tassis.core` and `jakarta.transaction`, `requires static` `io.vidocq.tassis.cdi.vauban`, the CDI and injection APIs and `io.vidocq.vauban.api`, `exports io.vidocq.tassis.jta`, and provides a `VaubanComponentProvider`. No package is opened.
 |===
 
-An application module declares `requires io.vidocq.tassis.core;`, `requires io.vidocq.tassis.cdi.vauban;` as well when it injects `JMSContext`, and `requires io.vidocq.tassis.server;` when it opens a broker to the network, and `requires io.vidocq.tassis.pool;` when it pools its connections. One that only connects to a broker of the network declares `requires io.vidocq.tassis.amqp;`: nothing else would bring the module that provides the transport into the module graph.
+An application module declares `requires io.vidocq.tassis.core;`, `requires io.vidocq.tassis.cdi.vauban;` as well when it injects `JMSContext`, and `requires io.vidocq.tassis.server;` when it opens a broker to the network, `requires io.vidocq.tassis.pool;` when it pools its connections, and `requires io.vidocq.tassis.jta;` when it takes part in Jakarta Transactions. One that only connects to a broker of the network declares `requires io.vidocq.tassis.amqp;`: nothing else would bring the module that provides the transport into the module graph.
 
 == Administered objects
 
@@ -441,8 +447,8 @@ No milestone plans these today.
 | `ExceptionListener` | Stored and returned, never called: the in-VM broker has no connection to lose
 | `Session.setMessageListener`, `Session.getMessageListener`, `Session.run`, the `createConnectionConsumer` family | Not implemented: `UnsupportedOperationException`. They are the optional application server facilities of chapter 11 of the specification, and are not on the roadmap.
 | XA: `XAConnectionFactory`, `XAConnection`, `XASession`, `XAJMSContext` and their queue and topic variants, `XAResource` | Supported for a broker of the JVM: see xref:usage.adoc#xa[Distributed transactions]. Not through the network.
-| Enlistment in a Jakarta Transactions transaction (`@Transactional`, `UserTransaction`) | Not implemented. Milestone M13-2.
-| `JMSContext` injection with CDI (§12.4) | Supported on Vauban, in the request scope. The transaction scope is milestone M13-2.
+| Enlistment in a Jakarta Transactions transaction (`@Transactional`, `UserTransaction`) | Supported with `tassis-jta`, for a broker of the JVM: see xref:usage.adoc#jta[Jakarta Transactions].
+| `JMSContext` injection with CDI (§12.4) | Supported on Vauban, in the request scope, and in the transaction scope with `tassis-jta`. `SESSION_TRANSACTED` and `CLIENT_ACKNOWLEDGE` give `AUTO_ACKNOWLEDGE`.
 | Authentication (§6.1.1) | Supported: a user registry per broker, administered with `TassisBroker`. No authorization.
 |===
 
@@ -502,10 +508,18 @@ A session of the broker of the JVM takes part in a distributed transaction throu
 * **A prepared branch does not survive the JVM of the broker.** It is in memory, like the messages. Two-phase commit covers the failure of the other resources and of the transaction manager, not the loss of the broker.
 * **Not through the network.** A broker reached over AMQP has local transactions only.
 * **Not through the connection pool.** `TassisConnectionPool` is a `ConnectionFactory`, not an `XAConnectionFactory`.
-* **No enlistment yet.** Nothing hands the resource to a transaction manager for the application: `@Transactional` and `UserTransaction` do not cover a Tassis session before milestone M13-2.
+* **A session the application opened is enlisted in the transaction it was created in, and in no later one.** Used in another transaction, it sends and acknowledges at once. Create it inside each transaction, or inject the `JMSContext`.
+* **A session of the application stays with its transaction while that one is suspended** (`REQUIRES_NEW`).
+* **The other restrictions of §12.2 on a container are not enforced** on the objects of the application.
 * **Each session is its own resource manager** (`isSameRM`): two sessions in one transaction are two branches, and neither sees what the other did before the commit.
 * **A message for a temporary destination deleted after the branch was prepared is dropped** at the commit, which can no longer fail.
 * **The timeout of a transaction is rounded to the second**, as the XA interface has it, and none applies unless the transaction manager sets one.
+
+[WARNING]
+.Deploying on an application server
+====
+`tassis-jta` is for a transaction manager the application or the server provides: it depends on the Jakarta Transactions API, in `provided` scope. That API requires the CDI and Interceptor API jars, which an application outside a server adds itself. A server has a messaging provider of its own: turn its messaging features off before deploying Tassis. Deployment on a server is not tested.
+====
 
 === No JNDI
 

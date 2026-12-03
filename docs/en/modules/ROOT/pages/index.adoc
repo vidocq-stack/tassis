@@ -57,7 +57,7 @@ The post horn of the logo is the emblem of that post, and the dotted circle arou
 
 == Position in the ecosystem
 
-`tassis-core` depends on no other Vidocq brick. One integration exists, in a module of its own: the xref:usage.adoc#injection[injection of `JMSContext`] with CDI through Vauban. Another is planned: XA with JTA enlistment through `mansart-transactions` (milestone M13). A `vidocq` runtime extension and CDI message listeners are out of the scope of the roadmap.
+`tassis-core` depends on no other Vidocq brick. Two integrations exist, in modules of their own: the xref:usage.adoc#injection[injection of `JMSContext`] with CDI through Vauban, and the xref:usage.adoc#jta[enlistment in Jakarta Transactions] with `tassis-jta`, which depends on the Jakarta Transactions API and on no transaction manager. A `vidocq` runtime extension and CDI message listeners are out of the scope of the roadmap.
 
 == Quick links
 

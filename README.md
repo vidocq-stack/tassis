@@ -266,6 +266,8 @@ graph TB
         SERVER[tassis-server<br/><i>TassisServer</i>] --> AMQP
         POOL[tassis-pool<br/><i>TassisConnectionPool</i>] --> CORE
         CDI[tassis-cdi-vauban<br/><i>JMSContext injection</i>] --> POOL
+        JTA[tassis-jta<br/><i>Jakarta Transactions</i>] --> CORE
+        JTA -. injected contexts .-> CDI
     end
     subgraph "Testing"
         TCK[tassis-tck<br/><i>903/903</i>]
@@ -287,6 +289,8 @@ tassis/
 ├── tassis-pool           TassisConnectionPool: a connection factory that lends its connections
 ├── tassis-cdi-vauban     JMSContext injection (§12.4) for applications on Vauban
 ├── tassis-cdi-vauban-module-it   Its proof on the module path; never published
+├── tassis-jta            Enlistment in Jakarta Transactions (§12.3, §12.4.4)
+├── tassis-jta-module-it  A message and a row in one transaction; never published
 ├── tassis-examples       The examples of the documentation, compiled and run by the build
 ├── tassis-bench          JMH benchmarks, beside Artemis and Qpid JMS, behind the `bench`
 │                         profile; never published
@@ -327,7 +331,7 @@ Inside `tassis-core`, only `io.vidocq.tassis.core` is exported (`TassisConnectio
 | Over AMQP: TLS (`amqps`), for the server and for the Tassis client | ✅ |
 | `JMSContext` injection with CDI, request scope (on Vauban) | ✅ |
 | XA for the broker of the JVM: `XAConnectionFactory`, `XASession`, `XAJMSContext`, two-phase `XAResource` with recovery | ✅ |
-| JTA enlistment (`@Transactional`, `UserTransaction`), `JMSContext` injection in a JTA transaction | M13-2 |
+| JTA enlistment (`@Transactional`, `UserTransaction`), `JMSContext` injection in a JTA transaction (`tassis-jta`) | ✅ |
 
 ## TCK Validation
 

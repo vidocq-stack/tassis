@@ -39,4 +39,6 @@ module io.vidocq.tassis.cdi.vauban {
             with io.vidocq.tassis.cdi.internal._VaubanComponents;
 
     exports io.vidocq.tassis.cdi;
+    // What tassis-jta implements, and nobody else.
+    exports io.vidocq.tassis.cdi.spi to io.vidocq.tassis.jta;
 }
