@@ -244,3 +244,115 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 - **Cause**: `TassisXAResource.known` only looks at the unprepared branches of the resource.
   Present since M13-1.
 - **Status**: **fixed**: `prepare` and one-phase `commit` of a prepared branch answer `XAER_PROTO`.
+
+
+## T-020 · 2026-12-03 · a client that trickles octets is never given up during the opening
+
+- **Symptom**: a client that sends one octet every 2.5 s is still connected after 15 s, in clear and over TLS, although the reference page gives 10 s to authenticate and open a connection.
+- **Minimal repro**: `HostileLoadTest.aClientThatTricklesItsOpeningInClearIsGivenUp`, `HostileLoadTest.aClientThatTricklesItsTlsHandshakeIsGivenUp`.
+- **Cause hypothesis**: `Limits.HANDSHAKE_TIME_OUT` is the read time-out of the socket (`AmqpConnection.read`), so it bounds each read, not the whole opening. Already noted in `tasks/todo.md` (2026-10-11).
+- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+
+
+## T-021 · 2026-12-03 · unfinished messages are not bounded per connection
+
+- **Symptom**: one connection that leaves a transfer unfinished (`more=true`) on each of many links makes the server keep all of them. With `-Xmx256m` the reader thread fails with `OutOfMemoryError`.
+- **Minimal repro**: `HostileLoadTest.theUnfinishedMessagesOfOneConnectionAreBounded` (8 links, 120 MiB, accepted). The bound the test expects is a proposal: none is specified today. The heap figure comes from a separate server JVM sent up to 40 links of 15 MiB.
+- **Cause hypothesis**: `MAX_MESSAGE_SIZE` (16 MiB) is checked per `IncomingLink.partial`; handles go to 65535 on 1024 sessions, and nothing adds them up.
+- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+
+
+## T-022 · 2026-12-03 · no bound on connections; each may reserve 256 KiB with four octets
+
+- **Symptom**: a server with `-Xmx128m` fails with `OutOfMemoryError` after about 385 connections that went through SASL `ANONYMOUS`, sent the AMQP header and then only the size of a 256 KiB frame. 4000 idle connections before SASL were all accepted (heap used 32 MiB): before authentication a frame is limited to 512 octets.
+- **Minimal repro**: a separate server JVM and a client doing the above; no test in the build (it needs a limited heap). Neither a connection limit nor its absence is in the Limits section of the reference page.
+- **Cause hypothesis**: `AmqpConnection.readFrame` allocates `new byte[size]` on the size announced; `TassisServer.accept` counts no connection. On a broker that is not secured, or for any authenticated user.
+- **Status**: **open**, reproduced, not fixed. No test yet.
+
+
+## T-023 · 2026-12-03 · a small message of arrays whose elements take no octet exhausts the heap
+
+- **Symptom**: a message of 20 012 octets (a list of 2000 arrays of 65 536 `true`) sent to a server with `-Xmx256m` ends in `OutOfMemoryError` in the reader thread. Before authentication, a `sasl-init` frame of 470 octets makes the decoder allocate 36 MiB before it refuses it.
+- **Minimal repro**: `MutatedInputTest.manyArraysOfElementsWithoutWidthAreRefused` (about 1 KiB of input, 6.5 million elements, accepted). The heap and allocation figures come from a separate program.
+- **Cause hypothesis**: `AmqpDecoder.MAX_ELEMENTS_WITHOUT_WIDTH` bounds one array; nothing bounds the elements of one decoded value.
+- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+
+
+## T-024 · 2026-12-03 · an array of nulls makes the decoder throw NullPointerException
+
+- **Symptom**: the octets `e0 02 01 40` (an array of one null) throw `NullPointerException` instead of a value or `AmqpDecodeException`. Over the network the server logs "a defect while serving an AMQP client" and closes with `amqp:internal-error`.
+- **Minimal repro**: `MutatedInputTest.anArrayOfNullsIsReadOrRefused`. The seeded mutations did not find it.
+- **Cause hypothesis**: the compact constructor of `AmqpArray` calls `List.copyOf`, which refuses null elements.
+- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+
+
+## T-025 · 2026-12-03 · a map message with an empty key makes the codec throw IllegalArgumentException
+
+- **Symptom**: `JmsMessageCodec.toJms` throws `IllegalArgumentException` ("a map entry name must not be null or empty") for an `amqp-value` map with the key `""`. By reading `AmqpConnection.read`, the server then closes the connection with `amqp:internal-error` instead of rejecting the message (not tried over a socket).
+- **Minimal repro**: `MutatedInputTest.aMapBodyWithAnEmptyKeyIsRefusedAsUndecodable`.
+- **Cause hypothesis**: `JmsMessageCodec.toJms` turns only `JMSException` into `AmqpDecodeException`; `MapMessage.setObject` throws the unchecked exception.
+- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+
+
+## T-026 · 2026-12-03 · a time to live above about 49.7 days breaks sending, and loses messages
+
+- **Symptom**: through the network, `send` with a time to live of 60 days throws `IllegalArgumentException: 5184000000 is not a uint`. A message sent in the JVM with that time to live and received by a network client is not delivered: the server logs "a message could not be written for AMQP: it is dropped" and settles it. No hostile peer is needed.
+- **Minimal repro**: `LongTimeToLiveTest` (both tests). Found by `MutatedInputTest.whatIsReadFromAMutatedMessageCanBeWrittenAgain` (seed 20261206, round 40).
+- **Cause hypothesis**: `JmsMessageCodec.toAmqp` puts `expiration - timestamp` into the `ttl` of the header, a uint, through `UInt.of`.
+- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+
+
+## T-027 · 2026-12-03 · sequence numbers and credit do not wrap at 2^32
+
+- **Symptom**: a sending link attached with `initial-delivery-count` 0xFFFFFFFF, or a session begun with `next-outgoing-id` 0xFFFFFFFF, gets `amqp:internal-error` at the first flow that follows a transfer. So does a flow with `delivery-count` and `link-credit` both 0xFFFFFFFF and `echo`. A receiver that grants 0xFFFFFFFF with `drain`, then 10 with `drain`, gets no second answer and its link stops delivering.
+- **Minimal repro**: `OutOfOrderFramesTest.theDeliveryCountOfASendingLinkWraps`, `theTransferIdOfASessionWraps`, `aHugeCreditIsEchoedAsAUint`, `aHugeCreditThatIsDrainedTwiceIsAnsweredTwice`. The wrap of the delivery-id the server assigns was not tried.
+- **Cause hypothesis**: the counters are `long` incremented without a modulus and credit is computed without serial number arithmetic (RFC 1982); `UInt.of` then throws.
+- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+
+
+## T-028 · 2026-12-03 · a disposition whose last is below its first is an internal error
+
+- **Symptom**: `disposition(role=receiver, first=5, last=1)` closes the connection with `amqp:internal-error`.
+- **Minimal repro**: `OutOfOrderFramesTest.aDispositionWhoseRangeIsBackwardsIsNotAnInternalError`.
+- **Cause hypothesis**: `AmqpConnection.disposition` passes the bounds to `TreeMap.subMap`, which throws `IllegalArgumentException`. A range that wraps at 2^32 would do the same.
+- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+
+
+## T-029 · 2026-12-03 · an empty address on a sending link is an internal error
+
+- **Symptom**: a transfer on a sending link whose target address is `""` closes the connection with `amqp:internal-error`.
+- **Minimal repro**: `OutOfOrderFramesTest.anEmptyAddressOfASendingLinkIsNotAnInternalError`.
+- **Cause hypothesis**: `attachIncoming` accepts the address; `store` then calls `new TassisQueue("")`, which throws `IllegalArgumentException`.
+- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+
+
+## T-030 · 2026-12-03 · an aborted transfer that says more is not discarded
+
+- **Symptom**: after `transfer(more=true)` and `transfer(more=true, aborted=true)`, the octets of the abandoned delivery stay, and the next message of the link is appended to them: the outcome names delivery 0 and the new message is not received as sent.
+- **Minimal repro**: `OutOfOrderFramesTest.anAbortedTransferThatStillSaysMoreIsDiscarded` (§2.7.5, `aborted`).
+- **Cause hypothesis**: `AmqpConnection.transfer` returns on `more` before it looks at `aborted`.
+- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+
+
+## T-031 · 2026-12-03 · a continuation transfer with another delivery-id is accepted
+
+- **Symptom**: the second frame of a delivery names delivery 2 where the first named 1: the message is accepted, where §2.7.5 says it is an error.
+- **Minimal repro**: `OutOfOrderFramesTest.aContinuationWithAnotherDeliveryIdIsRefused`.
+- **Cause hypothesis**: `AmqpConnection.transfer` reads `delivery-id` on the first frame only.
+- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+
+
+## T-032 · 2026-12-03 · a non-terminal delivery state gives the message back while the client holds it
+
+- **Symptom**: `disposition(settled=false, state=received)` puts the delivery back in its queue: another consumer may take it while the first client still processes it.
+- **Minimal repro**: `OutOfOrderFramesTest.aNonTerminalStateLeavesTheDeliveryUnsettled` (§3.4.1). By reading, an unsettled disposition without a state does the same (not tried).
+- **Cause hypothesis**: the `default` branch of the switch in `AmqpConnection.disposition` redelivers, whatever `settled` says.
+- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+
+
+## T-033 · 2026-12-03 · a max-frame-size below 512 is answered by close without open
+
+- **Symptom**: the first frame the server sends after the AMQP header is `close`; no `open` precedes it.
+- **Minimal repro**: `OutOfOrderFramesTest.aMaxFrameSizeBelowTheMinimumIsRefusedAfterAnOpen` (§2.4.1: "each peer MUST send an open frame before sending any other frames"). Minor: the condition (`amqp:invalid-field`) is right.
+- **Cause hypothesis**: `handshake` throws before it queues its `open`, and `end` sends `close` as soon as the header was sent.
+- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
