@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.ByteBuffer;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Random;
@@ -184,5 +185,21 @@ class HostileInputTest {
                 // the only failure allowed
             }
         }
+    }
+
+    /**
+     * §1.6.24: the elements of an array of nulls take no octet. The limit per array does not
+     * bound a list of such arrays: here about 1 KiB of input announces 6.5 million elements.
+     */
+    @Test
+    void manyArraysOfElementsWithoutWidthAreRefused() {
+        int arrays = 100;
+        ByteBuffer list = ByteBuffer.allocate(9 + arrays * 10);
+        list.put((byte) 0xD0).putInt(4 + arrays * 10).putInt(arrays);
+        for (int i = 0; i < arrays; i++) {
+            list.put((byte) 0xF0).putInt(5).putInt(65_536).put((byte) 0x41);
+        }
+
+        assertThrows(AmqpDecodeException.class, () -> AmqpDecoder.decode(list.array()));
     }
 }
