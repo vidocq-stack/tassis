@@ -202,4 +202,23 @@ class HostileInputTest {
 
         assertThrows(AmqpDecodeException.class, () -> AmqpDecoder.decode(list.array()));
     }
+
+    @Test
+    void theLimitOnElementsWithoutWidthCountsThoseOfNestedArrays() {
+        // an array of two arrays, each of 40 000 "true": either alone is allowed
+        refused("f0 00 00 00 17 00 00 00 02 f0 00 00 00 05 00 00 9c 40 41 00 00 00 05 00 00 9c 40 41");
+    }
+
+    @Test
+    void asManyElementsWithoutWidthAsOneValueMayHoldAreRead() throws AmqpDecodeException {
+        // a list of two arrays of 32 768 "true"
+        List<?> list = (List<?>) AmqpDecoder.decode(
+                hex("c0 15 02 f0 00 00 00 05 00 00 80 00 41 f0 00 00 00 05 00 00 80 00 41"));
+
+        assertEquals(2, list.size());
+        assertEquals(32_768, ((AmqpArray) list.get(1)).elements().size());
+        // one more, in a third array, is too many
+        refused("c0 1f 03 f0 00 00 00 05 00 00 80 00 41 f0 00 00 00 05 00 00 80 00 41"
+                + " f0 00 00 00 05 00 00 00 01 41");
+    }
 }

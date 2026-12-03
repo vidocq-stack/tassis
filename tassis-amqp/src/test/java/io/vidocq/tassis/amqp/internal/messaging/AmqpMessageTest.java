@@ -135,4 +135,13 @@ class AmqpMessageTest {
         assertThrows(AmqpDecodeException.class, () -> AmqpMessage.decode(hex("00 53 79 45")));
         assertThrows(AmqpDecodeException.class, () -> AmqpMessage.decode(hex("00 53 77")));
     }
+
+    @Test
+    void theLimitOnElementsWithoutWidthCountsThoseOfEverySection() throws AmqpDecodeException {
+        // an amqp-sequence holding one array of 40 000 "true": one is allowed, two are not
+        String sequence = "00 53 76 c0 0b 01 f0 00 00 00 05 00 00 9c 40 41";
+
+        assertEquals(1, AmqpMessage.decode(hex(sequence)).body().size());
+        assertThrows(AmqpDecodeException.class, () -> AmqpMessage.decode(hex(sequence + sequence)));
+    }
 }

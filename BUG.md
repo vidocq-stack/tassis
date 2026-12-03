@@ -273,9 +273,9 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 ## T-023 · 2026-12-03 · a small message of arrays whose elements take no octet exhausts the heap
 
 - **Symptom**: a message of 20 012 octets (a list of 2000 arrays of 65 536 `true`) sent to a server with `-Xmx256m` ends in `OutOfMemoryError` in the reader thread. Before authentication, a `sasl-init` frame of 470 octets makes the decoder allocate 36 MiB before it refuses it.
-- **Minimal repro**: `MutatedInputTest.manyArraysOfElementsWithoutWidthAreRefused` (about 1 KiB of input, 6.5 million elements, accepted). The heap and allocation figures come from a separate program.
-- **Cause hypothesis**: `AmqpDecoder.MAX_ELEMENTS_WITHOUT_WIDTH` bounds one array; nothing bounds the elements of one decoded value.
-- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+- **Minimal repro**: `HostileInputTest.manyArraysOfElementsWithoutWidthAreRefused` (about 1 KiB of input, 6.5 million elements, accepted). The heap and allocation figures come from a separate program.
+- **Cause**: `AmqpDecoder.MAX_ELEMENTS_WITHOUT_WIDTH` bounded one array; nothing bounded the elements of one decoded value.
+- **Status**: **fixed**. The limit of 65 536 is now a budget that a decoder shares with the decoders of its nested compound values, so it covers a whole value, and all the sections of a message (`AmqpMessage.decode` reads them with one decoder). Tests: `HostileInputTest` (many, nested, at the limit) and `AmqpMessageTest.theLimitOnElementsWithoutWidthCountsThoseOfEverySection`. The heap and allocation figures were not measured again.
 
 
 ## T-024 · 2026-12-03 · an array of nulls makes the decoder throw NullPointerException

@@ -44,19 +44,40 @@ public final class AmqpDecoder {
     public static final int MAX_DEPTH = 32;
 
     /**
-     * How many elements an array may hold when its elements take no octet (an array of nulls,
-     * of {@code true}): there the count is not bounded by the size of the array.
+     * How many elements that take no octet (those of an array of nulls, of {@code true}) all
+     * the arrays one decoder reads may hold together, nested ones included: there a count is
+     * not bounded by the size of its array.
      */
     static final int MAX_ELEMENTS_WITHOUT_WIDTH = 65_536;
 
     private final ByteBuffer in;
     private final DescribedTypes types;
+    private final Budget budget;
     private int depth;
+
+    /** What a decoder and those of its compound values may still allocate for no octet. */
+    private static final class Budget {
+
+        private int elementsWithoutWidth = MAX_ELEMENTS_WITHOUT_WIDTH;
+
+        void take(long count) throws AmqpDecodeException {
+            if (count > elementsWithoutWidth) {
+                throw new AmqpDecodeException("more than " + MAX_ELEMENTS_WITHOUT_WIDTH
+                        + " elements that take no octet in the arrays of one value or message");
+            }
+            elementsWithoutWidth -= (int) count;
+        }
+    }
 
     /** A decoder for the remaining octets of {@code in}, which it reads in network byte order. */
     public AmqpDecoder(ByteBuffer in, DescribedTypes types) {
+        this(in, types, new Budget());
+    }
+
+    private AmqpDecoder(ByteBuffer in, DescribedTypes types, Budget budget) {
         this.in = in.slice();
         this.types = types;
+        this.budget = budget;
     }
 
     /** Reads the one value {@code octets} must be the encoding of. */
@@ -264,7 +285,7 @@ public final class AmqpDecoder {
         int contentLength = (int) (size - width);
         ByteBuffer region = in.slice(in.position(), contentLength);
         in.position(in.position() + contentLength);
-        AmqpDecoder content = new AmqpDecoder(region, types);
+        AmqpDecoder content = new AmqpDecoder(region, types, budget);
         content.depth = depth;
         content.enter();
         return new Compound(count, content);
@@ -320,9 +341,7 @@ public final class AmqpDecoder {
         AmqpType type = typeOf(code);
         long count = compound.count();
         if (widthless(code)) {
-            if (count > MAX_ELEMENTS_WITHOUT_WIDTH) {
-                throw new AmqpDecodeException("an array of " + count + " elements that take no octet");
-            }
+            content.budget.take(count);
         } else {
             content.need(count);
         }
