@@ -322,9 +322,9 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 ## T-029 · 2026-12-03 · an empty address on a sending link is an internal error
 
 - **Symptom**: a transfer on a sending link whose target address is `""` closes the connection with `amqp:internal-error`.
-- **Minimal repro**: `OutOfOrderFramesTest.anEmptyAddressOfASendingLinkIsNotAnInternalError`.
-- **Cause hypothesis**: `attachIncoming` accepts the address; `store` then calls `new TassisQueue("")`, which throws `IllegalArgumentException`.
-- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+- **Minimal repro**: `TassisServerTest.anEmptyAddressOfASendingLinkIsRefused`.
+- **Cause**: `attachIncoming` accepted the address; `store` then called `new TassisQueue("")`, which throws `IllegalArgumentException`. `attachOutgoing` accepted it too: a consumer, a browser or a subscriber was attached to a destination no message can reach.
+- **Status**: **fixed**. `attach` now refuses a link whose address is `""` with `amqp:invalid-field`, on both sides; the connection and the session go on. The anonymous relay already rejected a message whose `to` is empty (`anEmptyToOfARelayedMessageIsRejected`).
 
 
 ## T-030 · 2026-12-03 · an aborted transfer that says more is not discarded

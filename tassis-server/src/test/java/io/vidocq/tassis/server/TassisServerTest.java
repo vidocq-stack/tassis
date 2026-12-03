@@ -1339,29 +1339,51 @@ class TassisServerTest {
         }
     }
 
-    private static Attach sender(long handle, String address, long initialDeliveryCount) {
-        return new Attach("sender-" + handle, handle, false, null, null,
-                new Source(null, null, null, null, null, null, null, null, null, null, null),
-                new Target(address, null, null, null, null, null, null), null, null, initialDeliveryCount, null, null,
+    private static Attach sender(long handle, String address) {
+        return new Attach("sender-" + handle, handle, false, null, null, NOTHING, new Target(address, null, null, null,
+                null, null, null), null, null, 0L, null, null, null, null);
+    }
+
+    private static Attach receiver(long handle, String address, Symbol distribution, Symbol... capabilities) {
+        return new Attach("receiver-" + handle, handle, true, null, null, new Source(address, null, null, null, null,
+                null, distribution, null, null, null, List.of(capabilities)), NOWHERE, null, null, null, null, null,
                 null, null);
     }
 
-    /** §3.5.4: an address no queue can have refuses the link, not the connection. */
+    /** No queue and no topic has an empty name: the link is refused, not the connection. */
     @Test
-    void anEmptyAddressOfASendingLinkIsNotAnInternalError() throws Exception {
+    void anEmptyAddressOfASendingLinkIsRefused() throws Exception {
         try (Wire wire = connect().ready()) {
-            wire.send(sender(0, "", 0));
-            wire.expect(Attach.class);
-            Frame answer = wire.next();
-            if (answer.body() instanceof Flow) {
-                wire.transfer(0, 0, text("nowhere"));
-                answer = wire.next();
-            }
-            if (answer.body() instanceof Close close) {
-                assertEquals("amqp:invalid-field", close.error().condition().value(), close.error().description());
-            } else if (!(answer.body() instanceof Detach)) {
-                assertInstanceOf(Disposition.class, answer.body());
-            }
+            assertEquals(Symbol.of("amqp:invalid-field"), refusal(wire, sender(0, "")));
+            // and the session goes on
+            wire.attachSender(1, "orders");
+            wire.transfer(1, 0, text("still there"));
+            assertEquals(new Accepted(), wire.expect(Disposition.class).state());
+        }
+    }
+
+    @Test
+    void anEmptyAddressOfAReceivingLinkIsRefused() throws Exception {
+        try (Wire wire = connect().ready()) {
+            Symbol invalid = Symbol.of("amqp:invalid-field");
+            assertEquals(invalid, refusal(wire, receiver(0, "", null)), "a consumer");
+            assertEquals(invalid, refusal(wire, receiver(1, "", Symbol.of("copy"))), "a browser");
+            assertEquals(invalid, refusal(wire, receiver(2, "", null, Symbol.of("topic"))), "a subscriber");
+            wire.attachReceiver(3, "orders");
+        }
+    }
+
+    @Test
+    void anEmptyToOfARelayedMessageIsRejected() throws Exception {
+        try (Wire wire = connect().ready()) {
+            wire.attachSender(0, null);
+
+            wire.transfer(0, 0, new AmqpMessage(null, null, null,
+                    new Properties(null, null, "", null, null, null, null, null, null, null, null, null, null), null,
+                    List.of(new AmqpValue("to nowhere")), null));
+
+            Rejected rejected = (Rejected) wire.expect(Disposition.class).state();
+            assertEquals(Symbol.of("amqp:invalid-field"), rejected.error().condition());
         }
     }
 }

@@ -637,12 +637,28 @@ public final class AmqpConnection {
         } finally {
             lock.unlock();
         }
+        if (namesNothing(attach)) {
+            refuse(session, attach, AmqpFailure.INVALID_FIELD, "the address of a destination cannot be empty");
+            return;
+        }
         // role: true when the peer is the receiving end of the link
         if (attach.role()) {
             attachOutgoing(session, attach);
         } else {
             attachIncoming(session, attach);
         }
+    }
+
+    /**
+     * Whether the terminus the server is asked to serve has an empty address, which no queue and
+     * no topic can have. The address of a dynamic terminus is the server's to give.
+     */
+    private static boolean namesNothing(Attach attach) {
+        return switch (Boolean.TRUE.equals(attach.role()) ? attach.source() : attach.target()) {
+            case Source source -> "".equals(source.address()) && !Boolean.TRUE.equals(source.dynamic());
+            case Target target -> "".equals(target.address()) && !Boolean.TRUE.equals(target.dynamic());
+            case null, default -> false;
+        };
     }
 
     /** Refuses a link: it is attached with nothing at the server's end, then detached with the reason (§2.6.3). */
