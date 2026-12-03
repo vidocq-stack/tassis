@@ -68,6 +68,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -1587,5 +1588,42 @@ class TassisServerTest {
                     null));
             awaitMessageCount("q", 1);
         }
+    }
+
+    private static Transfer transfer(long handle, Long deliveryId, Boolean more, Boolean aborted) {
+        return new Transfer(handle, deliveryId, deliveryId == null ? null : Binary.of(deliveryId.intValue()), 0L,
+                false, more, null, null, null, aborted, null);
+    }
+
+    /**
+     * §2.7.5, delivery-id: "It is an error if the delivery-id on a continuation transfer
+     * differs from the delivery-id on the first transfer of a delivery."
+     */
+    @Test
+    void aContinuationWithAnotherDeliveryIdIsRefused() throws Exception {
+        byte[] octets = text("two halves").encode();
+        try (Wire wire = connect().ready()) {
+            wire.attachSender(0, "q");
+            wire.send(Frame.amqp(0, transfer(0, 1L, true, null), Binary.wrap(Arrays.copyOf(octets, 4))));
+            wire.send(Frame.amqp(0, transfer(0, 2L, false, null),
+                    Binary.wrap(Arrays.copyOfRange(octets, 4, octets.length))));
+            assertInstanceOf(Close.class, wire.next().body(), "an error, not an outcome");
+        }
+    }
+
+    /** §2.6.14: an aborted delivery is discarded, whatever its "more" says. */
+    @Test
+    void anAbortedTransferThatStillSaysMoreIsDiscarded() throws Exception {
+        try (Wire wire = connect().ready()) {
+            wire.attachSender(0, "q");
+            wire.send(Frame.amqp(0, transfer(0, 0L, true, null),
+                    Binary.wrap(Arrays.copyOf(text("abandoned").encode(), 4))));
+            wire.send(transfer(0, 0L, true, true));
+            wire.transfer(0, 1, text("the next one"));
+            Disposition outcome = wire.expect(Disposition.class);
+            assertEquals(1L, outcome.first());
+            assertInstanceOf(Accepted.class, outcome.state());
+        }
+        assertEquals("the next one", receiveInVm("q"));
     }
 }
