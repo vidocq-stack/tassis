@@ -1527,10 +1527,65 @@ class TassisServerTest {
         try (Wire wire = holding("q")) {
             wire.send(new Disposition(true, 0L, 0L, false, new Received(0L, ULong.of(0)), null));
             wire.send(new Flow(0L, 1000L, 0L, 1000L, null, null, null, null, null, true, null));
-            wire.next();
-            Thread.sleep(300);
+            wire.expect(Flow.class);
             assertEquals(0, Broker.named(brokerName).messageCount("q"), "given back while the client still holds it");
         }
         awaitMessageCount("q", 1);
+    }
+
+    /** §2.8.10, RFC 1982: a range may go past 0xFFFFFFFF back to zero. */
+    @Test
+    void aDispositionWhoseRangeWrapsNamesWhatIsInIt() throws Exception {
+        try (Wire wire = holding("q")) {
+            wire.send(new Disposition(true, 0xFFFF_FFFFL, 0L, false, new Accepted(), null));
+            assertEquals(new Accepted(), wire.expect(Disposition.class).state());
+        }
+        assertEquals(0, Broker.named(brokerName).messageCount("q"));
+        assertNull(receiveNoWaitInVm("q"), "accepted");
+    }
+
+    /** §2.7.6: neither settled nor with a state, a disposition says nothing of the outcome. */
+    @Test
+    void anUnsettledDispositionWithoutAStateLeavesTheDeliveryUnsettled() throws Exception {
+        try (Wire wire = holding("q")) {
+            wire.send(new Disposition(true, 0L, 0L, null, null, null));
+            wire.send(new Flow(0L, 1000L, 0L, 1000L, null, null, null, null, null, true, null));
+            wire.expect(Flow.class);
+            assertEquals(0, Broker.named(brokerName).messageCount("q"), "given back while the client still holds it");
+
+            // still the client's: its outcome counts
+            wire.send(new Disposition(true, 0L, 0L, true, new Accepted(), null));
+            wire.send(new Flow(0L, 1000L, 0L, 1000L, null, null, null, null, null, true, null));
+            wire.expect(Flow.class);
+        }
+        assertNull(receiveNoWaitInVm("q"), "accepted");
+    }
+
+    /** Settled without saying what became of it: nothing shows it was consumed. */
+    @Test
+    void aSettledDispositionWithoutAStateGivesTheMessageBack() throws Exception {
+        try (Wire wire = holding("q")) {
+            wire.send(new Disposition(true, 0L, 0L, true, null, null));
+            awaitMessageCount("q", 1);
+        }
+    }
+
+    @Test
+    void aSettledDispositionWithANonTerminalStateGivesTheMessageBack() throws Exception {
+        try (Wire wire = holding("q")) {
+            wire.send(new Disposition(true, 0L, 0L, true, new Received(0L, ULong.of(0)), null));
+            awaitMessageCount("q", 1);
+        }
+    }
+
+    /** Part 4, §4.4.2: a transactional outcome is taken as it comes, settled or not. */
+    @Test
+    void anUnsettledOutcomeInATransactionThatIsOverGivesTheMessageBack() throws Exception {
+        try (Wire wire = holding("q")) {
+            wire.send(new Disposition(true, 0L, 0L, false,
+                    new io.vidocq.tassis.amqp.internal.transactions.TransactionalState(Binary.of(9, 9), new Accepted()),
+                    null));
+            awaitMessageCount("q", 1);
+        }
     }
 }

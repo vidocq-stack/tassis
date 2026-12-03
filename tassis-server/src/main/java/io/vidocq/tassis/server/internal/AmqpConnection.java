@@ -27,6 +27,7 @@ import io.vidocq.tassis.amqp.internal.messaging.AmqpMessage;
 import io.vidocq.tassis.amqp.internal.messaging.AmqpValue;
 import io.vidocq.tassis.amqp.internal.messaging.DeliveryState;
 import io.vidocq.tassis.amqp.internal.messaging.Modified;
+import io.vidocq.tassis.amqp.internal.messaging.Received;
 import io.vidocq.tassis.amqp.internal.messaging.Rejected;
 import io.vidocq.tassis.amqp.internal.messaging.Released;
 import io.vidocq.tassis.amqp.internal.messaging.Source;
@@ -1199,10 +1200,13 @@ public final class AmqpConnection {
         }
         long last = disposition.last() == null ? disposition.first() : disposition.last();
         Object state = disposition.state();
+        if (!Boolean.TRUE.equals(disposition.settled()) && (state == null || state instanceof Received)) {
+            // Not an outcome (§3.4.1), and not settled: the deliveries are still the client's.
+            return;
+        }
         lock.lock();
         try {
-            // Only what is really unsettled in the range: the range itself may be any size.
-            Map<Long, AmqpSession.Sent> named = SerialNumbers.range(session.unsettled, disposition.first(), last);
+            Map<Long, AmqpSession.Sent> named = named(session, disposition.first(), last);
             // Part 4, §4.4.2: an outcome that only holds if its transaction is committed.
             Transaction transaction =
                     state instanceof TransactionalState transactional ? transactions.get(transactional.txnId()) : null;
@@ -1213,24 +1217,7 @@ public final class AmqpConnection {
                         : transactional.outcome() == null ? new Accepted() : transactional.outcome();
             }
             for (Map.Entry<Long, AmqpSession.Sent> entry : named.entrySet()) {
-                BrokerConnection.Delivery delivery = entry.getValue().delivery();
-                switch (state) {
-                    // Not seen by the application: as if it had not been delivered.
-                    case Released released -> link.returnUndelivered(delivery);
-                    case Modified modified when Boolean.TRUE.equals(modified.undeliverableHere()) ->
-                        // The client will never take it, and there is nowhere else to send it.
-                        link.settle(delivery);
-                    case Modified modified when Boolean.TRUE.equals(modified.deliveryFailed()) ->
-                        link.redeliver(List.of(delivery));
-                    case Modified modified -> link.returnUndelivered(delivery);
-                    // Consumed when the transaction commits, delivered again if it does not.
-                    case Accepted accepted when transaction != null -> transaction.consumed.add(delivery);
-                    case Accepted accepted -> link.settle(delivery);
-                    // Invalid for the client: delivering it again would change nothing.
-                    case Rejected rejected -> link.settle(delivery);
-                    // Settled without saying what became of it: nothing shows it was consumed.
-                    case null, default -> link.redeliver(List.of(delivery));
-                }
+                apply(state, transaction, entry.getValue().delivery());
                 session.unsettled.remove(entry.getKey());
             }
             if (!Boolean.TRUE.equals(disposition.settled()) && !named.isEmpty()
@@ -1241,6 +1228,40 @@ public final class AmqpConnection {
         } finally {
             lock.unlock();
         }
+    }
+
+    /** Does with a delivery what the client says became of it. Under the lock. */
+    private void apply(Object state, Transaction transaction, BrokerConnection.Delivery delivery) {
+        switch (state) {
+            // Not seen by the application: as if it had not been delivered.
+            case Released released -> link.returnUndelivered(delivery);
+            case Modified modified when Boolean.TRUE.equals(modified.undeliverableHere()) ->
+                // The client will never take it, and there is nowhere else to send it.
+                link.settle(delivery);
+            case Modified modified when Boolean.TRUE.equals(modified.deliveryFailed()) ->
+                link.redeliver(List.of(delivery));
+            case Modified modified -> link.returnUndelivered(delivery);
+            // Consumed when the transaction commits, delivered again if it does not.
+            case Accepted accepted when transaction != null -> transaction.consumed.add(delivery);
+            case Accepted accepted -> link.settle(delivery);
+            // Invalid for the client: delivering it again would change nothing.
+            case Rejected rejected -> link.settle(delivery);
+            // Settled without saying what became of it: nothing shows it was consumed.
+            case null, default -> link.redeliver(List.of(delivery));
+        }
+    }
+
+    /**
+     * What is really unsettled from first to last: the range itself may be any size. Delivery
+     * numbers are serial numbers (§2.8.10, RFC 1982), so a last below first is either a range
+     * that wraps past 0xFFFFFFFF, or a range backwards, which names nothing.
+     */
+    private static Map<Long, AmqpSession.Sent> named(AmqpSession session, long first, long last) {
+        // The difference, taken on 32 bits, is negative when last is before first.
+        if (first > last && (int) (last - first) < 0) {
+            return Map.of();
+        }
+        return SerialNumbers.range(session.unsettled, first, last);
     }
 
     // ---- from the client (§2.6.12, §2.7.5) ----------------------------------------

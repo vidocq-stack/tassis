@@ -314,9 +314,9 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 ## T-028 · 2026-12-03 · a disposition whose last is below its first is an internal error
 
 - **Symptom**: `disposition(role=receiver, first=5, last=1)` closes the connection with `amqp:internal-error`.
-- **Minimal repro**: `OutOfOrderFramesTest.aDispositionWhoseRangeIsBackwardsIsNotAnInternalError`.
-- **Cause hypothesis**: `AmqpConnection.disposition` passes the bounds to `TreeMap.subMap`, which throws `IllegalArgumentException`. A range that wraps at 2^32 would do the same.
-- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+- **Minimal repro**: `TassisServerTest.aDispositionWhoseRangeIsBackwardsIsNotAnInternalError`.
+- **Cause**: `AmqpConnection.disposition` passes the bounds to `TreeMap.subMap`, which throws `IllegalArgumentException`. A range that wraps at 2^32 did the same.
+- **Status**: **fixed**: a last below first is read as a serial number (RFC 1982): a range that wraps past 0xFFFFFFFF names both its ends, a range backwards names nothing and is ignored. `TassisServerTest.aDispositionWhoseRangeIsBackwardsIsNotAnInternalError`, `aDispositionWhoseRangeWrapsNamesWhatIsInIt`.
 
 
 ## T-029 · 2026-12-03 · an empty address on a sending link is an internal error
@@ -346,9 +346,9 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 ## T-032 · 2026-12-03 · a non-terminal delivery state gives the message back while the client holds it
 
 - **Symptom**: `disposition(settled=false, state=received)` puts the delivery back in its queue: another consumer may take it while the first client still processes it.
-- **Minimal repro**: `OutOfOrderFramesTest.aNonTerminalStateLeavesTheDeliveryUnsettled` (§3.4.1). By reading, an unsettled disposition without a state does the same (not tried).
-- **Cause hypothesis**: the `default` branch of the switch in `AmqpConnection.disposition` redelivers, whatever `settled` says.
-- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+- **Minimal repro**: `TassisServerTest.aNonTerminalStateLeavesTheDeliveryUnsettled` (§3.4.1). An unsettled disposition without a state did the same.
+- **Cause**: the `default` branch of the switch in `AmqpConnection.disposition` redelivers, whatever `settled` says.
+- **Status**: **fixed**: an unsettled disposition without a state, or with `received`, leaves the deliveries unsettled; a settled one still gives them back. `TassisServerTest.aNonTerminalStateLeavesTheDeliveryUnsettled`, `anUnsettledDispositionWithoutAStateLeavesTheDeliveryUnsettled`.
 
 
 ## T-033 · 2026-12-03 · a max-frame-size below 512 is answered by close without open
