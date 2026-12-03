@@ -354,9 +354,10 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 ## T-033 · 2026-12-03 · a max-frame-size below 512 is answered by close without open
 
 - **Symptom**: the first frame the server sends after the AMQP header is `close`; no `open` precedes it.
-- **Minimal repro**: `OutOfOrderFramesTest.aMaxFrameSizeBelowTheMinimumIsRefusedAfterAnOpen` (§2.4.1: "each peer MUST send an open frame before sending any other frames"). Minor: the condition (`amqp:invalid-field`) is right.
-- **Cause hypothesis**: `handshake` throws before it queues its `open`, and `end` sends `close` as soon as the header was sent.
-- **Status**: **open**, reproduced, not fixed. The test named above is not on `main` yet: it comes with the fix.
+- **Minimal repro**: `TassisServerTest.aMaxFrameSizeBelowTheMinimumIsRefusedAfterAnOpen` (§2.4.1: "each peer MUST send an open frame before sending any other frames"). Minor: the condition (`amqp:invalid-field`) is right.
+- **Cause**: `end` sent `close` as soon as the AMQP header was sent, whether or not `open` had been. The same held for every failure before the server's `open`: a first frame that is not `open` or not on channel 0, a first frame that cannot be decoded, an internal error while claiming the client identifier.
+- **Fix**: `end` sends the server's `open` first when none was sent, with the `amqp:connection-establishment-failed` property, as the refusal of a client identifier in use already did.
+- **Status**: **fixed**. Tests in `TassisServerTest`: the one above, `anOpenOnAnotherChannelIsRefusedAfterAnOpen`, `anUndecodableFirstFrameIsRefusedAfterAnOpen`, and the begin-before-open case of `aFrameOutOfPlaceEndsTheConnectionWithTheReason`. The internal-error path has no test of its own.
 
 ## T-040 · 2026-12-03 · a network client unsubscribes while it still holds a message of the subscription
 

@@ -347,7 +347,7 @@ class TassisServerTest {
             // begin before open
             wire.send(new Begin(null, 0L, 10L, 10L, null, null, null, null));
 
-            assertEquals(Symbol.of("amqp:not-allowed"), wire.expect(Close.class).error().condition());
+            assertRefusedAfterAnOpen("amqp:not-allowed", wire);
         }
     }
 
@@ -1392,6 +1392,14 @@ class TassisServerTest {
         assertEquals(expected, close.error() == null ? null : close.error().condition().value());
     }
 
+    /** One open that announces the failure, the close with its reason, and nothing more. */
+    private static void assertRefusedAfterAnOpen(String expected, Wire wire) throws Exception {
+        Open open = assertInstanceOf(Open.class, wire.next().body(), "the first frame of the server");
+        assertEquals(Boolean.TRUE, open.properties().get(Symbol.of("amqp:connection-establishment-failed")));
+        assertCondition(expected, wire.next());
+        assertTrue(wire.closedByServer());
+    }
+
     /** §2.4.1, §2.7.1: max-frame-size cannot be below 512; open comes before close. */
     @Test
     void aMaxFrameSizeBelowTheMinimumIsRefusedAfterAnOpen() throws Exception {
@@ -1399,8 +1407,30 @@ class TassisServerTest {
             wire.saslAnonymous();
             assertEquals(ProtocolHeader.AMQP, wire.exchange(ProtocolHeader.AMQP));
             wire.send(new Open("tiny", null, 511L, null, null, null, null, null, null, null));
-            assertInstanceOf(Open.class, wire.next().body(), "the first frame of the server");
-            assertCondition("amqp:invalid-field", wire.next());
+            assertRefusedAfterAnOpen("amqp:invalid-field", wire);
+        }
+    }
+
+    /** §2.4.1: an open that is not on channel 0 is refused, and still answered by an open first. */
+    @Test
+    void anOpenOnAnotherChannelIsRefusedAfterAnOpen() throws Exception {
+        try (Wire wire = connect()) {
+            wire.saslAnonymous();
+            assertEquals(ProtocolHeader.AMQP, wire.exchange(ProtocolHeader.AMQP));
+            wire.send(Frame.amqp(1, new Open("aside", null, null, null, null, null, null, null, null, null)));
+            assertRefusedAfterAnOpen("amqp:not-allowed", wire);
+        }
+    }
+
+    /** §2.4.1: a first frame that cannot be decoded is refused after an open too. */
+    @Test
+    void anUndecodableFirstFrameIsRefusedAfterAnOpen() throws Exception {
+        try (Wire wire = connect()) {
+            wire.saslAnonymous();
+            assertEquals(ProtocolHeader.AMQP, wire.exchange(ProtocolHeader.AMQP));
+            // a frame whose body is no AMQP value
+            wire.write(new byte[] {0, 0, 0, 9, 2, 0, 0, 0, (byte) 0x99});
+            assertRefusedAfterAnOpen("amqp:decode-error", wire);
         }
     }
 }

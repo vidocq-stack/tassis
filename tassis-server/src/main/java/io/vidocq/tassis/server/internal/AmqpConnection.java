@@ -338,6 +338,10 @@ public final class AmqpConnection {
                 opened.close();
             }
             if (!ended && headerSent) {
+                if (!openSent) {
+                    // §2.4.1: nothing before open, even to refuse the client's.
+                    sendOpen(establishmentFailed());
+                }
                 send(0, new Close(brief(why)));
             }
         } catch (RuntimeException e) {
@@ -369,6 +373,7 @@ public final class AmqpConnection {
     }
 
     private boolean headerSent;
+    private boolean openSent;
 
     private Frame readFrame(InputStream in, long maxFrameSize) throws IOException, AmqpDecodeException {
         byte[] start = in.readNBytes(4);
@@ -432,17 +437,13 @@ public final class AmqpConnection {
                 link.claimClientId(open.containerId());
             } catch (InvalidClientIDException taken) {
                 // What a JMS client reads as "this client identifier is in use".
-                properties = new LinkedHashMap<>();
-                properties.put(CONNECTION_ESTABLISHMENT_FAILED, true);
+                properties = establishmentFailed();
                 refused = new AmqpFailure(AmqpFailure.INVALID_FIELD, taken.getMessage());
             } catch (JMSException e) {
                 throw new AmqpFailure(AmqpFailure.INTERNAL_ERROR, e.getMessage());
             }
         }
-        queue(FrameCodec.encode(Frame.amqp(0, new Open("tassis-" + broker.name(), null, Limits.MAX_FRAME_SIZE,
-                Limits.CHANNEL_MAX, (long) Limits.IDLE_TIME_OUT, null, null,
-                List.of(ANONYMOUS_RELAY, SOLE_CONNECTION, SHARED_SUBS, DELAYED_DELIVERY, FLOW_ECHO),
-                null, properties)), FrameCodec.MIN_MAX_FRAME_SIZE));
+        sendOpen(properties);
         peerMaxFrameSize = Math.min(peerMax, Limits.MAX_FRAME_SIZE);
         if (refused != null) {
             Map<Symbol, Object> info = new LinkedHashMap<>();
@@ -459,6 +460,22 @@ public final class AmqpConnection {
         }
         link.start();
         return true;
+    }
+
+    /** The server's open, sent once; {@code properties} is null unless the connection is refused. */
+    private void sendOpen(Map<Symbol, Object> properties) {
+        queue(FrameCodec.encode(Frame.amqp(0, new Open("tassis-" + broker.name(), null, Limits.MAX_FRAME_SIZE,
+                Limits.CHANNEL_MAX, (long) Limits.IDLE_TIME_OUT, null, null,
+                List.of(ANONYMOUS_RELAY, SOLE_CONNECTION, SHARED_SUBS, DELAYED_DELIVERY, FLOW_ECHO),
+                null, properties)), FrameCodec.MIN_MAX_FRAME_SIZE));
+        openSent = true;
+    }
+
+    /** The properties of an open that a close with the reason follows. */
+    private static Map<Symbol, Object> establishmentFailed() {
+        Map<Symbol, Object> properties = new LinkedHashMap<>();
+        properties.put(CONNECTION_ESTABLISHMENT_FAILED, true);
+        return properties;
     }
 
     private static ProtocolHeader readHeader(InputStream in) throws IOException, AmqpDecodeException {
