@@ -1,0 +1,174 @@
+/*
+ * Copyright (c) 2026 Yann Blazart, Antoine Sabot-Durand and the Vidocq contributors
+ *
+ * This program and the accompanying materials are made available under the
+ * terms of the Eclipse Public License 2.0 which is available at
+ * https://www.eclipse.org/legal/epl-2.0/
+ *
+ * This Source Code may also be made available under the following Secondary
+ * Licenses when the conditions for such availability set forth in the Eclipse
+ * Public License, v. 2.0 are satisfied: GNU General Public License, version 2
+ * or any later version, which is available at
+ * https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
+ *
+ * It is also made available under the European Union Public Licence v. 1.2,
+ * which is available at
+ * https://joinup.ec.europa.eu/collection/eupl/eupl-text-eupl-12
+ *
+ * SPDX-License-Identifier: EPL-2.0 OR EUPL-1.2 OR GPL-2.0-or-later
+ */
+package io.vidocq.tassis.server;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import io.vidocq.tassis.core.TassisBroker;
+import io.vidocq.tassis.core.TassisConnectionFactory;
+import jakarta.jms.Connection;
+import jakarta.jms.JMSException;
+import jakarta.jms.Message;
+import jakarta.jms.MessageConsumer;
+import jakarta.jms.Queue;
+import jakarta.jms.Session;
+import jakarta.jms.TemporaryQueue;
+import jakarta.jms.Topic;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Disabled;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+/** What the network changes in the behaviour of the in-VM broker (BUG.md T-040 to T-043, T-048, T-049). */
+@Timeout(value = 20, unit = TimeUnit.SECONDS)
+class NetworkEdgeSemanticsTest {
+
+    private final String broker = "edge-" + UUID.randomUUID();
+    private TassisServer server;
+    private TassisConnectionFactory network;
+
+    @BeforeEach
+    void start() {
+        server = TassisServer.forBroker(broker).port(0).start();
+        network = TassisConnectionFactory.fromUrl("tassis:amqp://127.0.0.1:" + server.port());
+    }
+
+    @AfterEach
+    void stop() {
+        server.close();
+    }
+
+    /** Session.unsubscribe, §8.3.5: refused while a message received from it is not acknowledged. */
+    @Test
+    @Disabled("T-040: open, see BUG.md")
+    void unsubscribeIsRefusedWhileAMessageIsNotAcknowledged() throws JMSException {
+        assertUnsubscribeRefused(Session.CLIENT_ACKNOWLEDGE);
+    }
+
+    /** Session.unsubscribe, §8.3.5: refused while a message received from it is in a pending transaction. */
+    @Test
+    @Disabled("T-040: open, see BUG.md")
+    void unsubscribeIsRefusedWhileAMessageIsInAPendingTransaction() throws JMSException {
+        assertUnsubscribeRefused(Session.SESSION_TRANSACTED);
+    }
+
+    private void assertUnsubscribeRefused(int mode) throws JMSException {
+        try (Connection connection = network.createConnection(); Connection sender = network.createConnection()) {
+            connection.setClientID("client");
+            connection.start();
+            Session session = connection.createSession(mode);
+            Topic topic = session.createTopic("t");
+            MessageConsumer consumer = session.createDurableConsumer(topic, "durable");
+            Session sending = sender.createSession();
+            sending.createProducer(sending.createTopic("t")).send(sending.createTextMessage("m"));
+            assertNotNull(consumer.receive(5_000));
+            consumer.close();
+
+            assertThrows(JMSException.class, () -> session.unsubscribe("durable"));
+        }
+    }
+
+    /** §3.4.13: without a delay, the delivery time is the time of the send, as in the JVM. */
+    @Test
+    @Disabled("T-041: open, see BUG.md")
+    void deliveryTimeReachesTheConsumerWithoutADelay() throws JMSException {
+        try (Connection connection = network.createConnection()) {
+            Message received = roundTrip(connection, connection.createSession().createMessage());
+
+            assertEquals(received.getJMSTimestamp(), received.getJMSDeliveryTime());
+        }
+    }
+
+    /** §3.4.5: a correlation identifier set as bytes is returned as those bytes, as in the JVM. */
+    @Test
+    @Disabled("T-042: open, see BUG.md")
+    void correlationIdBytesAreKept() throws JMSException {
+        byte[] identifier = {(byte) 0xff, 0, (byte) 0x80};
+        try (Connection connection = network.createConnection()) {
+            Message message = connection.createSession().createMessage();
+            message.setJMSCorrelationIDAsBytes(identifier);
+
+            assertArrayEquals(identifier, roundTrip(connection, message).getJMSCorrelationIDAsBytes());
+        }
+    }
+
+    private static Message roundTrip(Connection connection, Message message) throws JMSException {
+        connection.start();
+        Session session = connection.createSession();
+        Queue queue = session.createQueue("round-trip");
+        session.createProducer(queue).send(message);
+        Message received = session.createConsumer(queue).receive(5_000);
+        assertNotNull(received);
+        return received;
+    }
+
+    /** §6.2.2: a temporary destination is consumed by the connection that created it only. */
+    @Test
+    @Disabled("T-043: open, see BUG.md")
+    void aTemporaryReplyToStaysTemporary() throws JMSException {
+        try (Connection requester = network.createConnection(); Connection replier = network.createConnection()) {
+            requester.start();
+            replier.start();
+            Session asking = requester.createSession();
+            TemporaryQueue replies = asking.createTemporaryQueue();
+            Message request = asking.createMessage();
+            request.setJMSReplyTo(replies);
+            asking.createProducer(asking.createQueue("requests")).send(request);
+            Session answering = replier.createSession();
+            Message received = answering.createConsumer(answering.createQueue("requests")).receive(5_000);
+
+            assertInstanceOf(TemporaryQueue.class, received.getJMSReplyTo());
+            assertThrows(JMSException.class,
+                    () -> answering.createConsumer((Queue) received.getJMSReplyTo()).close());
+        }
+    }
+
+    /** §6.1.1, RFC 4616 §2: a declared user with 255 octets of name and password connects. */
+    @Test
+    @Disabled("T-048: open, see BUG.md")
+    void longCredentialsConnect() {
+        String name = "n".repeat(255);
+        String password = "p".repeat(255);
+        TassisBroker.named(broker).addUser(name, password);
+
+        assertDoesNotThrow(() -> network.createContext(name, password).close());
+    }
+
+    /** TassisBroker.removeUser, usage "Authentication": open connections stay open after a change. */
+    @Test
+    @Disabled("T-049: open, see BUG.md")
+    void setClientIdAfterAPasswordChangeLeavesTheOpenConnectionUsable() throws JMSException {
+        TassisBroker.named(broker).addUser("bob", "one");
+        try (Connection connection = network.createConnection("bob", "one")) {
+            TassisBroker.named(broker).addUser("bob", "two");
+
+            assertDoesNotThrow(() -> connection.setClientID("late"));
+            assertDoesNotThrow(() -> connection.createSession().createTemporaryQueue());
+        }
+    }
+}

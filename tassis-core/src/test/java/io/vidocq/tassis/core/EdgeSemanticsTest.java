@@ -1,0 +1,115 @@
+/*
+ * Copyright (c) 2026 Yann Blazart, Antoine Sabot-Durand and the Vidocq contributors
+ *
+ * This program and the accompanying materials are made available under the
+ * terms of the Eclipse Public License 2.0 which is available at
+ * https://www.eclipse.org/legal/epl-2.0/
+ *
+ * This Source Code may also be made available under the following Secondary
+ * Licenses when the conditions for such availability set forth in the Eclipse
+ * Public License, v. 2.0 are satisfied: GNU General Public License, version 2
+ * or any later version, which is available at
+ * https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
+ *
+ * It is also made available under the European Union Public Licence v. 1.2,
+ * which is available at
+ * https://joinup.ec.europa.eu/collection/eupl/eupl-text-eupl-12
+ *
+ * SPDX-License-Identifier: EPL-2.0 OR EUPL-1.2 OR GPL-2.0-or-later
+ */
+package io.vidocq.tassis.core;
+
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+
+import jakarta.jms.Connection;
+import jakarta.jms.JMSException;
+import jakarta.jms.Message;
+import jakarta.jms.MessageConsumer;
+import jakarta.jms.Queue;
+import jakarta.jms.Session;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Disabled;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+/** Behaviour at the edges of the specification (BUG.md T-044 to T-046). */
+@Timeout(value = 20, unit = TimeUnit.SECONDS)
+class EdgeSemanticsTest {
+
+    private final TassisConnectionFactory factory = new TassisConnectionFactory("edge-" + UUID.randomUUID());
+
+    private boolean selected(String selector) throws JMSException {
+        try (Connection connection = factory.createConnection()) {
+            connection.start();
+            Session session = connection.createSession();
+            Queue queue = session.createQueue("q-" + UUID.randomUUID());
+            Message message = session.createMessage();
+            message.setDoubleProperty("negativeZero", -0.0);
+            message.setDoubleProperty("nan", Double.NaN);
+            message.setLongProperty("minusOne", -1L);
+            message.setLongProperty("min", Long.MIN_VALUE);
+            session.createProducer(queue).send(message);
+            return session.createConsumer(queue, selector).receive(200) != null;
+        }
+    }
+
+    /** §3.8.1.1: Java numeric promotion, in which -0.0 equals 0. */
+    @Test
+    @Disabled("T-045: open, see BUG.md")
+    void negativeZeroEqualsZero() {
+        assertAll(
+                () -> assertEquals(true, selected("negativeZero = 0"), "negativeZero = 0"),
+                () -> assertEquals(true, selected("negativeZero >= 0.0"), "negativeZero >= 0.0"),
+                () -> assertEquals(false, selected("negativeZero < 0"), "negativeZero < 0"));
+    }
+
+    /** §3.8.1.1: in Java arithmetic NaN is neither equal to nor greater than anything. */
+    @Test
+    @Disabled("T-045: open, see BUG.md")
+    void notANumberIsNeitherEqualNorGreater() {
+        assertAll(
+                () -> assertEquals(false, selected("nan = nan"), "nan = nan"),
+                () -> assertEquals(false, selected("nan > 1000"), "nan > 1000"),
+                () -> assertEquals(true, selected("nan <> nan"), "nan <> nan"));
+    }
+
+    /** §3.8.1.1: exact numeric literals use the Java syntax, hexadecimal and octal included. */
+    @Test
+    @Disabled("T-046: open, see BUG.md")
+    void hexadecimalAndOctalLiteralsCoverTheWholeLong() {
+        assertAll(
+                () -> assertDoesNotThrow(() -> assertEquals(true, selected("minusOne = 0xFFFFFFFFFFFFFFFF"))),
+                () -> assertDoesNotThrow(() -> assertEquals(true, selected("min = 0x8000000000000000"))),
+                () -> assertDoesNotThrow(() -> assertEquals(true, selected("minusOne = 01777777777777777777777"))));
+    }
+
+    /** §3.4.7, §3.5.11: a message never delivered from this queue is not a redelivery. */
+    @Test
+    @Disabled("T-044: open, see BUG.md")
+    void browsingAResentMessageDoesNotShowThePreviousDeliveries() throws JMSException {
+        try (Connection connection = factory.createConnection()) {
+            connection.start();
+            Session session = connection.createSession(Session.CLIENT_ACKNOWLEDGE);
+            Queue first = session.createQueue("first");
+            Queue second = session.createQueue("second");
+            session.createProducer(first).send(session.createTextMessage("m"));
+            MessageConsumer consumer = session.createConsumer(first);
+            assertNotNull(consumer.receive(2_000));
+            session.recover();
+            Message redelivered = consumer.receive(2_000);
+            redelivered.acknowledge();
+
+            session.createProducer(second).send(redelivered);
+            Message browsed = (Message) session.createBrowser(second).getEnumeration().nextElement();
+
+            assertFalse(browsed.getJMSRedelivered(), "JMSRedelivered");
+            assertFalse(browsed.propertyExists("JMSXDeliveryCount") && browsed.getIntProperty("JMSXDeliveryCount") > 1,
+                    "JMSXDeliveryCount of the previous queue");
+        }
+    }
+}
