@@ -363,88 +363,88 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 - **Symptom**: `unsubscribe` succeeds although a consumed message is not acknowledged, or is in a pending transaction; the in-VM broker refuses with `JMSException`, and so does a `TassisServer` for Qpid JMS. The subscription is deleted, so a later rollback or recover cannot bring the message back.
 - **Minimal repro**: `NetworkEdgeSemanticsTest.unsubscribeIsRefusedWhileAMessageIsNotAcknowledged` and `...IsInAPendingTransaction`: durable consumer, receive, close the consumer, `unsubscribe`.
 - **Cause hypothesis**: `AmqpBrokerConnection.unsubscribe` calls `detachDeferred` first: it detaches the closed link with what it still holds, so the broker has the delivery back before it checks (`checkNothingHeld`).
-- **Status**: open, reproduced; not fixed.
+- **Status**: open, reproduced; not fixed. Issue #24; its test is disabled.
 
 ## T-041 · 2026-12-03 · `JMSDeliveryTime` is 0 for a message that crossed the network without a delay
 
 - **Symptom**: The consumer reads 0; the in-VM broker gives the time of the send (§3.4.13). Seen on every route through AMQP.
 - **Minimal repro**: `NetworkEdgeSemanticsTest.deliveryTimeReachesTheConsumerWithoutADelay`.
 - **Cause hypothesis**: `JmsMessageCodec` writes `x-opt-delivery-time` only when it is after the timestamp, and `read` has no default when it is absent.
-- **Status**: open, reproduced; not fixed.
+- **Status**: open, reproduced; not fixed. Issue #26; its test is disabled.
 
 ## T-042 · 2026-12-03 · a correlation identifier set as bytes is corrupted over the network
 
 - **Symptom**: `{FF, 00, 80}` is received as `EF BF BD 00 EF BF BD`. A binary correlation-id sent by Qpid JMS is read as the text `ID:AMQP_BINARY:FF0080`, and its bytes are those of that text.
 - **Minimal repro**: `NetworkEdgeSemanticsTest.correlationIdBytesAreKept`.
 - **Cause hypothesis**: `toAmqp` only reads `getJMSCorrelationID()`, the UTF-8 decoding of the bytes; the codec never uses `TassisMessage`'s `correlationIdBytes`.
-- **Status**: open, reproduced; not fixed.
+- **Status**: open, reproduced; not fixed. Issue #26; its test is disabled.
 
 ## T-043 · 2026-12-03 · a temporary reply-to loses its temporary nature over the network
 
 - **Symptom**: `getJMSReplyTo()` is a plain `TassisQueue` (or `TassisTopic`), so another connection may consume the temporary queue (§6.2.2). In the JVM the same program is refused.
 - **Minimal repro**: `NetworkEdgeSemanticsTest.aTemporaryReplyToStaysTemporary`.
 - **Cause hypothesis**: `JmsMessageCodec.destination` ignores the temporary kinds of `x-opt-jms-reply-to` (said in a comment of `kindOf`, not in the documented limits). Separately, `session.createQueue(temporaryName)` lets any connection consume a temporary queue, in the JVM too: no test, to be decided with this one.
-- **Status**: open, reproduced; not fixed.
+- **Status**: open, reproduced; not fixed. Issue #26; its test is disabled.
 
 ## T-044 · 2026-12-03 · a resent message browses as redelivered
 
 - **Symptom**: A message received twice, then sent to another queue, is browsed there with `JMSRedelivered` true and `JMSXDeliveryCount` 2, in the JVM and over the network. A receive shows false and 1.
 - **Minimal repro**: `EdgeSemanticsTest.browsingAResentMessageDoesNotShowThePreviousDeliveries`.
 - **Cause hypothesis**: A send does not reset `redelivered` nor remove `JMSXDeliveryCount` from the copy it stores; only a delivery overwrites them.
-- **Status**: open, reproduced; not fixed.
+- **Status**: open, reproduced; not fixed. Issue #28; its test is disabled.
 
 ## T-045 · 2026-12-03 · selectors treat -0.0 as smaller than 0, and NaN as equal to itself and greater than any number
 
 - **Symptom**: `x = 0` rejects -0.0 and `x < 0` accepts it; `nan > 1000` and `nan = nan` are true. Artemis's answers were the same in the same probe, so this is a reading of §3.8.1.1 (Java numeric promotion) to confirm.
 - **Minimal repro**: `EdgeSemanticsTest.negativeZeroEqualsZero`, `notANumberIsNeitherEqualNorGreater`.
 - **Cause hypothesis**: `Expression.Comparison` orders approximate numbers with `Double.compare`, a total order, instead of the Java operators.
-- **Status**: open, reproduced; not fixed.
+- **Status**: open, reproduced; not fixed. Issue #29; its test is disabled.
 
 ## T-046 · 2026-12-03 · hexadecimal and octal literals with the sign bit set are refused
 
 - **Symptom**: `0xFFFFFFFFFFFFFFFF`, `0x8000000000000000` and `01777777777777777777777`, valid Java `long` literals, give `InvalidSelectorException`. Low severity; Artemis was not tried on these three.
 - **Minimal repro**: `EdgeSemanticsTest.hexadecimalAndOctalLiteralsCoverTheWholeLong`.
 - **Cause hypothesis**: `SelectorParser.number` uses `Long.parseLong`, signed, for radix 16 and 8.
-- **Status**: open, reproduced; not fixed.
+- **Status**: open, reproduced; not fixed. Issue #29; its test is disabled.
 
 ## T-047 · 2026-12-03 · Qpid JMS cannot read an object message without an object
 
 - **Symptom**: `getObject()` throws `MessageFormatException: Failed to read object` when a Tassis client or the in-VM broker sent a null object.
 - **Minimal repro**: `NullObjectInteropTest` (profile `interop`).
 - **Cause hypothesis**: `toAmqp` writes an empty data section; Qpid JMS expects the serialized form of `null` (`AC ED 00 05 70`).
-- **Status**: open, reproduced; not fixed.
+- **Status**: open, reproduced; not fixed. Issue #27; its test is disabled.
 
 ## T-048 · 2026-12-03 · long credentials work in the JVM and throw `IllegalArgumentException` over the network
 
 - **Symptom**: A 255-octet name and password (RFC 4616 §2), or a password of 600 characters, accepted by `addUser`, give `IllegalArgumentException: a frame of 555 octets, when the peer accepts 512 at most` from `createContext`. Also: `addUser` accepts a name or password holding U+0000, which SASL PLAIN cannot carry (refused as a wrong password; probe only, no test).
 - **Minimal repro**: `NetworkEdgeSemanticsTest.longCredentialsConnect`.
 - **Cause hypothesis**: `sasl-init` is encoded with `MIN_MAX_FRAME_SIZE`. AMQP 1.0 caps SASL frames at 512 octets, so the fix may be a documented limit, refused by `addUser` or reported as a `JMSException`, rather than larger frames.
-- **Status**: open, reproduced; not fixed.
+- **Status**: open, reproduced; not fixed. Issue #30; its test is disabled.
 
 ## T-049 · 2026-12-03 · `setClientID` on a network connection fails and kills it after a password change
 
 - **Symptom**: An open, unused connection whose user changed password: `setClientID` throws `JMSSecurityException`, and later calls fail with `the connection is closed`. In the JVM it succeeds.
 - **Minimal repro**: `NetworkEdgeSemanticsTest.setClientIdAfterAPasswordChangeLeavesTheOpenConnectionUsable`.
 - **Cause hypothesis**: `claimClientId` disconnects and authenticates again; both the new attempt and the fallback `establish(null)` use the old password.
-- **Status**: open, reproduced; not fixed.
+- **Status**: open, reproduced; not fixed. Issue #30; its test is disabled.
 
 ## T-050 · 2026-12-03 · the pool keeps lending connections for credentials the broker now refuses
 
 - **Symptom**: After a password change or `removeUser`, `pool.createContext(user, oldPassword)` succeeds, in the JVM and over the network, until the connection ages out (30 minutes by default, or longer while it is lent). The usage page says a wrong password is refused as without a pool.
 - **Minimal repro**: `PoolEdgeSemanticsTest.aPasswordThatNoLongerHoldsIsRefused`.
 - **Cause hypothesis**: The pool matches the credentials against those the connection was opened with. The broker documents that open connections stay open; lending one again may be judged a documentation limit.
-- **Status**: open, reproduced; not fixed.
+- **Status**: open, reproduced; not fixed. Issue #31; its test is disabled.
 
 ## T-051 · 2026-12-03 · a very long pool duration overflows
 
 - **Symptom**: `pool.idleTimeout=P200000D` (likewise the three other durations) is accepted by the settings, then `build()` throws `ArithmeticException: long overflow`. Low severity.
 - **Minimal repro**: `PoolEdgeSemanticsTest.aVeryLongDurationDoesNotOverflow`.
 - **Cause hypothesis**: `Duration.toNanos()` in the constructor of `TassisConnectionPool`.
-- **Status**: open, reproduced; not fixed.
+- **Status**: open, reproduced; not fixed. Issue #32; its test is disabled.
 
 ## T-052 · 2026-12-03 · a context first used in a `@PreDestroy` is never closed
 
 - **Symptom**: A request bean that first calls its injected `JMSContext` in `@PreDestroy` leaves a connection open: its temporary queue outlives the request. With a pooled factory this would hold a place for ever (inferred, not tested).
 - **Minimal repro**: `PreDestroyContextTest` (bean `app.Farewell`).
 - **Cause hypothesis**: `RequestContexts` is then created while the request context is being destroyed, and its own `@PreDestroy` never runs. Possibly Vauban's request context rather than Tassis: not isolated.
-- **Status**: open, reproduced; not fixed.
+- **Status**: open, reproduced; not fixed. Issue #25; its test is disabled.

@@ -60,7 +60,7 @@ class EdgeSemanticsTest {
 
     /** §3.8.1.1: Java numeric promotion, in which -0.0 equals 0. */
     @Test
-    @Disabled("T-045: open, see BUG.md")
+    @Disabled("T-045 (#29): open, see BUG.md")
     void negativeZeroEqualsZero() {
         assertAll(
                 () -> assertEquals(true, selected("negativeZero = 0"), "negativeZero = 0"),
@@ -70,7 +70,7 @@ class EdgeSemanticsTest {
 
     /** §3.8.1.1: in Java arithmetic NaN is neither equal to nor greater than anything. */
     @Test
-    @Disabled("T-045: open, see BUG.md")
+    @Disabled("T-045 (#29): open, see BUG.md")
     void notANumberIsNeitherEqualNorGreater() {
         assertAll(
                 () -> assertEquals(false, selected("nan = nan"), "nan = nan"),
@@ -80,7 +80,7 @@ class EdgeSemanticsTest {
 
     /** §3.8.1.1: exact numeric literals use the Java syntax, hexadecimal and octal included. */
     @Test
-    @Disabled("T-046: open, see BUG.md")
+    @Disabled("T-046 (#29): open, see BUG.md")
     void hexadecimalAndOctalLiteralsCoverTheWholeLong() {
         assertAll(
                 () -> assertDoesNotThrow(() -> assertEquals(true, selected("minusOne = 0xFFFFFFFFFFFFFFFF"))),
@@ -90,7 +90,7 @@ class EdgeSemanticsTest {
 
     /** §3.4.7, §3.5.11: a message never delivered from this queue is not a redelivery. */
     @Test
-    @Disabled("T-044: open, see BUG.md")
+    @Disabled("T-044 (#28): open, see BUG.md")
     void browsingAResentMessageDoesNotShowThePreviousDeliveries() throws JMSException {
         try (Connection connection = factory.createConnection()) {
             connection.start();

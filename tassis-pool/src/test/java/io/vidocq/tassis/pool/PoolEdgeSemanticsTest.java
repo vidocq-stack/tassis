@@ -39,7 +39,7 @@ class PoolEdgeSemanticsTest {
 
     /** usage "Credentials": a wrong password is refused by the broker as without a pool (§6.1.1). */
     @Test
-    @Disabled("T-050: open, see BUG.md")
+    @Disabled("T-050 (#31): open, see BUG.md")
     void aPasswordThatNoLongerHoldsIsRefused() {
         TassisBroker.named(broker).addUser("bob", "one");
         try (TassisConnectionPool pool = TassisConnectionPool.over(new TassisConnectionFactory(broker)).build()) {
@@ -52,7 +52,7 @@ class PoolEdgeSemanticsTest {
 
     /** A duration the settings accept builds a pool, or is refused as a setting. */
     @Test
-    @Disabled("T-051: open, see BUG.md")
+    @Disabled("T-051 (#32): open, see BUG.md")
     void aVeryLongDurationDoesNotOverflow() {
         TassisConnectionFactory factory =
                 TassisConnectionFactory.fromUrl("tassis:vm:" + broker + "?pool.idleTimeout=P200000D");

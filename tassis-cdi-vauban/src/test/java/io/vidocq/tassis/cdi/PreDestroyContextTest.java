@@ -38,7 +38,7 @@ class PreDestroyContextTest {
 
     /** §12.4.4: the context of a request is closed with it, and its temporary queue goes. */
     @Test
-    @Disabled("T-052: open, see BUG.md")
+    @Disabled("T-052 (#25): open, see BUG.md")
     void aContextFirstUsedInPreDestroyIsClosedWithTheRequest() {
         String broker = "cdi-" + UUID.randomUUID();
         System.setProperty("tassis.broker", broker);

@@ -65,14 +65,14 @@ class NetworkEdgeSemanticsTest {
 
     /** Session.unsubscribe, §8.3.5: refused while a message received from it is not acknowledged. */
     @Test
-    @Disabled("T-040: open, see BUG.md")
+    @Disabled("T-040 (#24): open, see BUG.md")
     void unsubscribeIsRefusedWhileAMessageIsNotAcknowledged() throws JMSException {
         assertUnsubscribeRefused(Session.CLIENT_ACKNOWLEDGE);
     }
 
     /** Session.unsubscribe, §8.3.5: refused while a message received from it is in a pending transaction. */
     @Test
-    @Disabled("T-040: open, see BUG.md")
+    @Disabled("T-040 (#24): open, see BUG.md")
     void unsubscribeIsRefusedWhileAMessageIsInAPendingTransaction() throws JMSException {
         assertUnsubscribeRefused(Session.SESSION_TRANSACTED);
     }
@@ -95,7 +95,7 @@ class NetworkEdgeSemanticsTest {
 
     /** §3.4.13: without a delay, the delivery time is the time of the send, as in the JVM. */
     @Test
-    @Disabled("T-041: open, see BUG.md")
+    @Disabled("T-041 (#26): open, see BUG.md")
     void deliveryTimeReachesTheConsumerWithoutADelay() throws JMSException {
         try (Connection connection = network.createConnection()) {
             Message received = roundTrip(connection, connection.createSession().createMessage());
@@ -106,7 +106,7 @@ class NetworkEdgeSemanticsTest {
 
     /** §3.4.5: a correlation identifier set as bytes is returned as those bytes, as in the JVM. */
     @Test
-    @Disabled("T-042: open, see BUG.md")
+    @Disabled("T-042 (#26): open, see BUG.md")
     void correlationIdBytesAreKept() throws JMSException {
         byte[] identifier = {(byte) 0xff, 0, (byte) 0x80};
         try (Connection connection = network.createConnection()) {
@@ -129,7 +129,7 @@ class NetworkEdgeSemanticsTest {
 
     /** §6.2.2: a temporary destination is consumed by the connection that created it only. */
     @Test
-    @Disabled("T-043: open, see BUG.md")
+    @Disabled("T-043 (#26): open, see BUG.md")
     void aTemporaryReplyToStaysTemporary() throws JMSException {
         try (Connection requester = network.createConnection(); Connection replier = network.createConnection()) {
             requester.start();
@@ -150,7 +150,7 @@ class NetworkEdgeSemanticsTest {
 
     /** §6.1.1, RFC 4616 §2: a declared user with 255 octets of name and password connects. */
     @Test
-    @Disabled("T-048: open, see BUG.md")
+    @Disabled("T-048 (#30): open, see BUG.md")
     void longCredentialsConnect() {
         String name = "n".repeat(255);
         String password = "p".repeat(255);
@@ -161,7 +161,7 @@ class NetworkEdgeSemanticsTest {
 
     /** TassisBroker.removeUser, usage "Authentication": open connections stay open after a change. */
     @Test
-    @Disabled("T-049: open, see BUG.md")
+    @Disabled("T-049 (#30): open, see BUG.md")
     void setClientIdAfterAPasswordChangeLeavesTheOpenConnectionUsable() throws JMSException {
         TassisBroker.named(broker).addUser("bob", "one");
         try (Connection connection = network.createConnection("bob", "one")) {

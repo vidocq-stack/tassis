@@ -38,7 +38,7 @@ class NullObjectInteropTest {
 
     /** §3.11: an object message may hold null, and Apache Qpid JMS must read it so. */
     @Test
-    @Disabled("T-047: open, see BUG.md")
+    @Disabled("T-047 (#27): open, see BUG.md")
     void qpidReadsAnObjectMessageWithoutAnObject() throws Exception {
         String broker = "null-object-" + UUID.randomUUID();
         try (TassisServer server = TassisServer.forBroker(broker).port(0).start();
