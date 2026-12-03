@@ -1338,4 +1338,30 @@ class TassisServerTest {
             assertTrue(givenUp(listening.port(), handshake), "still connected after 15 s");
         }
     }
+
+    private static Attach sender(long handle, String address, long initialDeliveryCount) {
+        return new Attach("sender-" + handle, handle, false, null, null,
+                new Source(null, null, null, null, null, null, null, null, null, null, null),
+                new Target(address, null, null, null, null, null, null), null, null, initialDeliveryCount, null, null,
+                null, null);
+    }
+
+    /** §3.5.4: an address no queue can have refuses the link, not the connection. */
+    @Test
+    void anEmptyAddressOfASendingLinkIsNotAnInternalError() throws Exception {
+        try (Wire wire = connect().ready()) {
+            wire.send(sender(0, "", 0));
+            wire.expect(Attach.class);
+            Frame answer = wire.next();
+            if (answer.body() instanceof Flow) {
+                wire.transfer(0, 0, text("nowhere"));
+                answer = wire.next();
+            }
+            if (answer.body() instanceof Close close) {
+                assertEquals("amqp:invalid-field", close.error().condition().value(), close.error().description());
+            } else if (!(answer.body() instanceof Detach)) {
+                assertInstanceOf(Disposition.class, answer.body());
+            }
+        }
+    }
 }
