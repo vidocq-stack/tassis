@@ -464,4 +464,14 @@ class JmsMessageCodecTest {
         assertThrows(AmqpDecodeException.class, () -> JmsMessageCodec.toJms(
                 new AmqpMessage(null, null, unknownType, null, null, List.of(new AmqpValue("x")), null)));
     }
+
+    /** An empty key is legal in an AMQP map (§1.6.23); MapMessage has no such name. */
+    @Test
+    void aMapBodyWithAnEmptyKeyIsRefusedAsUndecodable() {
+        Map<Object, Object> entries = new LinkedHashMap<>();
+        entries.put("", "value");
+        byte[] octets = AmqpMessage.ofBody(new AmqpValue(entries)).encode();
+
+        assertThrows(AmqpDecodeException.class, () -> JmsMessageCodec.toJms(AmqpMessage.decode(octets)));
+    }
 }
