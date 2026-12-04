@@ -201,6 +201,32 @@ class JmsMessageCodecTest {
         assertNull(((TassisObjectMessage) roundTrip(new TassisObjectMessage())).getObject());
     }
 
+    /** BUG.md T-047: the form Apache Qpid JMS expects of a message without an object. */
+    @Test
+    void anObjectMessageWithoutAnObjectCarriesTheSerializedFormOfNull() throws Exception {
+        AmqpMessage amqp = JmsMessageCodec.toAmqp(new TassisObjectMessage());
+
+        assertEquals(List.of(new Data(Binary.of(0xAC, 0xED, 0, 5, 0x70))), amqp.body());
+        assertNull(((TassisObjectMessage) roundTrip(new TassisObjectMessage())).serialized());
+    }
+
+    /** The empty data section is what earlier versions of Tassis wrote. */
+    @Test
+    void everyFormOfAnObjectMessageWithoutAnObjectIsRead() throws Exception {
+        Properties properties = new Properties(null, null, null, null, null, null,
+                Symbol.of("application/x-java-serialized-object"), null, null, null, null, null, null);
+        for (AmqpMessage amqp : List.of(
+                foreign(properties, null, new Data(Binary.of(0xAC, 0xED, 0, 5, 0x70))),
+                foreign(properties, null, new Data(Binary.of())),
+                new AmqpMessage(null, null, new MessageAnnotations(annotations(MSG_TYPE, (byte) 1)), properties,
+                        null, List.of(), null))) {
+            TassisObjectMessage read = (TassisObjectMessage) JmsMessageCodec.toJms(amqp);
+
+            assertNull(read.serialized(), amqp.toString());
+            assertNull(read.getObject());
+        }
+    }
+
     @Test
     void aMessageWithoutABodyHasNoBodySection() throws Exception {
         AmqpMessage amqp = JmsMessageCodec.toAmqp(new TassisMessage());

@@ -100,6 +100,12 @@ public final class JmsMessageCodec {
     static final Symbol SERIALIZED_OBJECT = Symbol.of("application/x-java-serialized-object");
     static final Symbol OCTET_STREAM = Symbol.of("application/octet-stream");
 
+    /**
+     * An object message without an object, as it travels: the serialized form of {@code null}
+     * (stream magic, version, {@code TC_NULL}), which Apache Qpid JMS writes and expects.
+     */
+    private static final byte[] SERIALIZED_NULL = {(byte) 0xac, (byte) 0xed, 0, 5, 0x70};
+
     private static final String DELIVERY_COUNT = "JMSXDeliveryCount";
     private static final String GROUP_ID = "JMSXGroupID";
     private static final String GROUP_SEQUENCE = "JMSXGroupSeq";
@@ -160,7 +166,7 @@ public final class JmsMessageCodec {
                 annotations.put(MSG_TYPE, TYPE_OBJECT);
                 contentType = SERIALIZED_OBJECT;
                 byte[] serialized = object.serialized();
-                body = List.of(new Data(new Binary(serialized == null ? new byte[0] : serialized)));
+                body = List.of(new Data(new Binary(serialized == null ? SERIALIZED_NULL : serialized)));
             }
             default -> {
                 annotations.put(MSG_TYPE, TYPE_MESSAGE);
@@ -443,7 +449,9 @@ public final class JmsMessageCodec {
                 TassisObjectMessage object = new TassisObjectMessage();
                 byte[] serialized = value instanceof Binary binary ? binary.array() : octets(body);
                 // Never deserialized here: what the octets are is the business of whoever reads them.
-                object.setSerialized(serialized.length == 0 ? null : serialized);
+                // No object: the serialized null, or no octets, as Tassis used to write it (T-047).
+                boolean none = serialized.length == 0 || Arrays.equals(serialized, SERIALIZED_NULL);
+                object.setSerialized(none ? null : serialized);
                 return object;
             case TYPE_MAP:
                 return mapBody(value, body);

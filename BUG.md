@@ -412,8 +412,9 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 
 - **Symptom**: `getObject()` throws `MessageFormatException: Failed to read object` when a Tassis client or the in-VM broker sent a null object.
 - **Minimal repro**: `NullObjectInteropTest` (profile `interop`).
-- **Cause hypothesis**: `toAmqp` writes an empty data section; Qpid JMS expects the serialized form of `null` (`AC ED 00 05 70`).
-- **Status**: open, reproduced; not fixed. Issue #27; its test is disabled.
+- **Cause**: `toAmqp` wrote an empty data section. Qpid JMS reads no body section as no object, but deserializes any data section it receives, an empty one included; for `null` it writes the serialized form (`AC ED 00 05 70`).
+- **Fix**: `JmsMessageCodec` writes that form for a message without an object, and reads it, an empty data section (earlier Tassis) or no body as no object, without deserializing anything. Tests: `NullObjectInteropTest`, `TassisClientAgainstArtemisTest`, `JmsMessageCodecTest`. A client of an earlier version keeps the five octets, which its `getObject()` deserializes to `null` (by code reading, not run).
+- **Status**: fixed 2026-12-04. Issue #27.
 
 ## T-048 · 2026-12-03 · long credentials work in the JVM and throw `IllegalArgumentException` over the network
 
@@ -489,3 +490,10 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 - **Minimal repro**: `ArtemisLimitsTest.aReceiveOnAQueueTheBrokerDeletesSaysSo`, `ArtemisLimitsTest.aListenerOnAQueueTheBrokerDeletesIsNotLeftInSilence`.
 - **Cause** (established by reading): `AmqpBrokerConnection.detached` drops `detach.error()`; `ReceiverLink.next` returns null for a detached link as for a closed consumer. By reading only, no test: a link messages are sent by that the broker ends is never attached again, so every later send of the connection would fail.
 - **Status**: open, reproduced; not fixed; its tests are disabled.
+
+## T-067 · 2026-12-04 · a null object in the AMQP typed encoding of Qpid JMS is refused
+
+- **Symptom**: an object message (`x-opt-jms-msg-type` 1) whose body is `amqp-value` null, which Qpid JMS writes for `null` when it uses AMQP types (read in `AmqpTypedObjectDelegate`), is refused by the codec: `AmqpDecodeException: a body of octets is made of data sections`.
+- **Minimal repro**: `JmsMessageCodec.toJms` of such a message (temporary unit probe; not run with a Qpid JMS client).
+- **Cause**: `JmsMessageCodec.body` reads an object message from a binary or from data sections only.
+- **Status**: open, not fixed.

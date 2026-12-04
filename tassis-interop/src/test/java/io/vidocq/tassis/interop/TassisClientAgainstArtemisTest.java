@@ -36,6 +36,7 @@ import jakarta.jms.JMSContext;
 import jakarta.jms.JMSException;
 import jakarta.jms.MapMessage;
 import jakarta.jms.Message;
+import jakarta.jms.ObjectMessage;
 import jakarta.jms.Queue;
 import jakarta.jms.QueueBrowser;
 import jakarta.jms.Session;
@@ -106,6 +107,23 @@ class TassisClientAgainstArtemisTest {
     }
 
     // ---- queues ---------------------------------------------------------------------
+
+    /** BUG.md T-047: through a broker that is not Tassis, to a Tassis client and to Qpid JMS. */
+    @Test
+    void anObjectMessageWithoutAnObjectIsReadByBothClients() throws Exception {
+        try (JMSContext sender = tassis.createContext();
+                JMSContext other = qpid.createContext()) {
+            Queue queue = sender.createQueue(name("null-object"));
+            sender.createProducer().send(queue, sender.createObjectMessage());
+            sender.createProducer().send(queue, sender.createObjectMessage());
+
+            try (JMSConsumer consumer = sender.createConsumer(queue)) {
+                assertNull(((ObjectMessage) consumer.receive(SOON)).getObject());
+            }
+            assertNull(((ObjectMessage) other.createConsumer(other.createQueue(queue.getQueueName()))
+                    .receive(SOON)).getObject());
+        }
+    }
 
     @Test
     void aMessageIsSentAndReceived() throws Exception {

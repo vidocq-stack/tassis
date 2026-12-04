@@ -28,7 +28,6 @@ import jakarta.jms.ObjectMessage;
 import jakarta.jms.Queue;
 import java.util.UUID;
 import org.apache.qpid.jms.JmsConnectionFactory;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -38,7 +37,6 @@ class NullObjectInteropTest {
 
     /** §3.11: an object message may hold null, and Apache Qpid JMS must read it so. */
     @Test
-    @Disabled("T-047 (#27): open, see BUG.md")
     void qpidReadsAnObjectMessageWithoutAnObject() throws Exception {
         String broker = "null-object-" + UUID.randomUUID();
         try (TassisServer server = TassisServer.forBroker(broker).port(0).start();
@@ -47,6 +45,39 @@ class NullObjectInteropTest {
                         new JmsConnectionFactory("amqp://127.0.0.1:" + server.port()).createContext()) {
             Queue queue = sender.createQueue("objects");
             sender.createProducer().send(queue, sender.createObjectMessage());
+            ObjectMessage received =
+                    (ObjectMessage) receiver.createConsumer(receiver.createQueue("objects")).receive(5_000);
+
+            assertNull(received.getObject());
+        }
+    }
+
+    /** The same message from a Tassis client of the network, whose own encoding the server reads. */
+    @Test
+    void qpidReadsAnObjectMessageWithoutAnObjectSentOverTheNetwork() throws Exception {
+        String broker = "null-object-" + UUID.randomUUID();
+        try (TassisServer server = TassisServer.forBroker(broker).port(0).start();
+                JMSContext sender = TassisConnectionFactory.fromUrl("tassis:amqp://127.0.0.1:" + server.port())
+                        .createContext();
+                JMSContext receiver =
+                        new JmsConnectionFactory("amqp://127.0.0.1:" + server.port()).createContext()) {
+            sender.createProducer().send(sender.createQueue("objects"), sender.createObjectMessage());
+            ObjectMessage received =
+                    (ObjectMessage) receiver.createConsumer(receiver.createQueue("objects")).receive(5_000);
+
+            assertNull(received.getObject());
+        }
+    }
+
+    /** And the other way round: what Qpid JMS writes for null is null to a Tassis client. */
+    @Test
+    void tassisReadsAnObjectMessageWithoutAnObjectFromQpid() throws Exception {
+        String broker = "null-object-" + UUID.randomUUID();
+        try (TassisServer server = TassisServer.forBroker(broker).port(0).start();
+                JMSContext sender =
+                        new JmsConnectionFactory("amqp://127.0.0.1:" + server.port()).createContext();
+                JMSContext receiver = new TassisConnectionFactory(broker).createContext()) {
+            sender.createProducer().send(sender.createQueue("objects"), sender.createObjectMessage());
             ObjectMessage received =
                     (ObjectMessage) receiver.createConsumer(receiver.createQueue("objects")).receive(5_000);
 
