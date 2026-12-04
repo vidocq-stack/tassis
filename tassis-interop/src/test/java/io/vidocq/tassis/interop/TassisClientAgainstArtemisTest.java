@@ -520,6 +520,37 @@ class TassisClientAgainstArtemisTest {
         }
     }
 
+    /** T-053: the consumer that replaces one takes its link over, which the broker is not told. */
+    @Test
+    void whatAReplacedDurableConsumerDeliveredCanStillBeAcknowledged() throws Exception {
+        try (Connection connection = tassis.createConnection()) {
+            connection.setClientID(name("client"));
+            connection.start();
+            Session session = connection.createSession(Session.CLIENT_ACKNOWLEDGE);
+            Topic topic = session.createTopic(name("replaced"));
+            var consumer = session.createDurableConsumer(topic, "durable");
+            var producer = session.createProducer(topic);
+            producer.send(session.createTextMessage("held"));
+            Message held = consumer.receive(SOON);
+            assertNotNull(held);
+            consumer.close();
+            var replacement = session.createDurableConsumer(topic, "durable");
+            producer.send(session.createTextMessage("next"));
+            TextMessage next = (TextMessage) replacement.receive(SOON);
+            assertNotNull(next);
+            assertEquals("next", next.getText());
+            replacement.close();
+            assertThrows(JMSException.class, () -> session.unsubscribe("durable"));
+
+            next.acknowledge();
+
+            var last = session.createDurableConsumer(topic, "durable");
+            assertNull(last.receive(BRIEFLY));
+            last.close();
+            session.unsubscribe("durable");
+        }
+    }
+
     @Test
     void aMessageIsDeliveredAfterItsDelayAndNotAfterItsExpiration() throws Exception {
         try (JMSContext context = tassis.createContext()) {

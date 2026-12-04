@@ -67,7 +67,7 @@ public interface BrokerConnection {
             boolean noLocal, Selector selector, boolean global) {
 
         /** Whether the two requests describe the same subscription (§8.3.3, §8.3.4). */
-        boolean describesTheSameAs(Subscribing other) {
+        public boolean describesTheSameAs(Subscribing other) {
             return topic.equals(other.topic) && noLocal == other.noLocal
                     && Objects.equals(selector, other.selector);
         }

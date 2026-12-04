@@ -460,8 +460,8 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 
 - **Symptom**: a message is received and not acknowledged, the consumer is closed, the same durable subscription is created again and closed: `unsubscribe` succeeds and the message is lost. The in-VM broker refuses.
 - **Minimal repro**: `NetworkEdgeSemanticsTest.unsubscribeIsRefusedAfterTheHoldingConsumerWasReplaced`.
-- **Cause**: `AmqpBrokerConnection.subscribe` detaches the closed link of the same name (the new link takes that name), so the broker has the delivery back and the client no longer counts it. A later acknowledge of that message by the session does nothing either (by code reading, no test).
-- **Status**: open, reproduced; not fixed; its test is disabled.
+- **Cause**: `AmqpBrokerConnection.subscribe` detaches the closed link of the same name (the new link takes that name), so the broker has the delivery back and the client no longer counts it. A later acknowledge or commit of that message by the session did nothing either (tests: the message came back). The same detach hit a durable link when a non-durable shared subscription of the same name was created, and the links of a shared durable subscription.
+- **Status**: fixed 2026-12-04. A closed link that still has deliveries to settle is no longer detached: another consumer of an unshared subscription takes it over (same handle, nothing sent), another consumer of a shared one leaves it where it is, and changing a durable subscription that holds a message is refused, as in the JVM. Client only: no convention of Tassis, nothing a third-party broker has to know.
 
 ## T-054 · 2026-12-04 · over the network, a commit that took effect is reported as rolled back
 

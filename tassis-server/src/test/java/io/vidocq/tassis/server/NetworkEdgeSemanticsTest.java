@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -51,13 +52,13 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
-/** What the network changes in the behaviour of the in-VM broker (BUG.md T-040 to T-044, T-048, T-049). */
+/** What the network changes in the behaviour of the in-VM broker (BUG.md T-040 to T-044, T-048, T-049, T-053). */
 @Timeout(value = 20, unit = TimeUnit.SECONDS)
 class NetworkEdgeSemanticsTest {
 
@@ -150,7 +151,6 @@ class NetworkEdgeSemanticsTest {
 
     /** §8.3.5: the consumer that held the message was replaced; the message is still not acknowledged. */
     @Test
-    @Disabled("T-053: open, see BUG.md")
     void unsubscribeIsRefusedAfterTheHoldingConsumerWasReplaced() throws JMSException {
         try (Connection connection = network.createConnection(); Connection sender = network.createConnection()) {
             connection.setClientID("client");
@@ -165,6 +165,150 @@ class NetworkEdgeSemanticsTest {
             session.createDurableConsumer(topic, "durable").close();
 
             assertThrows(JMSException.class, () -> session.unsubscribe("durable"));
+        }
+    }
+
+    /** §6.2.10: acknowledging a message still counts once the consumer that received it was replaced. */
+    @Test
+    void aMessageOfAReplacedConsumerIsStillAcknowledged() throws JMSException {
+        withAReplacedConsumer(Session.CLIENT_ACKNOWLEDGE, (session, topic, replacement, received) -> {
+            received.acknowledge();
+            replacement.close();
+            session.close();
+        }, Assertions::assertNull);
+    }
+
+    /** The same for a commit. */
+    @Test
+    void aMessageOfAReplacedConsumerIsCommitted() throws JMSException {
+        withAReplacedConsumer(Session.SESSION_TRANSACTED, (session, topic, replacement, received) -> {
+            session.commit();
+            replacement.close();
+            session.close();
+        }, Assertions::assertNull);
+    }
+
+    /** §6.2.11: what is given back goes to the consumer that took the place of the closed one. */
+    @Test
+    void aRecoveredMessageReachesTheConsumerThatReplacedItsOwn() throws JMSException {
+        withAReplacedConsumer(Session.CLIENT_ACKNOWLEDGE, (session, topic, replacement, received) -> {
+            assertNull(replacement.receiveNoWait(), "the message is still held");
+            session.recover();
+            Message again = replacement.receive(5_000);
+            assertNotNull(again);
+            assertTrue(again.getJMSRedelivered());
+        }, Assertions::assertNotNull);
+    }
+
+    /** Closing a closed consumer again leaves the one that replaced it alone. */
+    @Test
+    void closingAReplacedConsumerAgainLeavesItsReplacementOpen() throws JMSException {
+        try (Connection connection = network.createConnection(); Connection sender = network.createConnection()) {
+            connection.setClientID("client");
+            connection.start();
+            Session session = connection.createSession(Session.CLIENT_ACKNOWLEDGE);
+            Topic topic = session.createTopic("t");
+            MessageConsumer consumer = session.createDurableConsumer(topic, "durable");
+            Session sending = sender.createSession();
+            MessageProducer producer = sending.createProducer(sending.createTopic("t"));
+            producer.send(sending.createTextMessage("held"));
+            assertNotNull(consumer.receive(5_000));
+            consumer.close();
+            MessageConsumer replacement = session.createDurableConsumer(topic, "durable");
+
+            consumer.close();
+            producer.send(sending.createTextMessage("next"));
+
+            Message next = replacement.receive(5_000);
+            assertNotNull(next);
+            assertEquals("next", next.getBody(String.class));
+        }
+    }
+
+    /** §8.3.3: a subscription is not changed while a message of it is held, as in the JVM. */
+    @Test
+    void aDurableSubscriptionHoldingAMessageIsNotChanged() throws JMSException {
+        withAReplacedConsumer(Session.CLIENT_ACKNOWLEDGE, (session, topic, replacement, received) -> {
+            replacement.close();
+            Topic other = session.createTopic("other");
+            assertThrows(JMSException.class, () -> session.createDurableConsumer(other, "durable"));
+            assertThrows(JMSException.class, () -> session.createDurableConsumer(topic, "durable", "a = 1", false));
+            assertThrows(JMSException.class, () -> session.createSharedDurableConsumer(topic, "durable"));
+            assertThrows(JMSException.class, () -> session.unsubscribe("durable"));
+            received.acknowledge();
+            assertDoesNotThrow(() -> session.unsubscribe("durable"));
+        }, null);
+    }
+
+    /** A shared non-durable subscription of the same name is another one: nothing is given back for it. */
+    @Test
+    void aNonDurableSubscriptionOfTheSameNameLeavesTheHeldMessageAlone() throws JMSException {
+        withAReplacedConsumer(Session.CLIENT_ACKNOWLEDGE, (session, topic, replacement, received) -> {
+            replacement.close();
+            session.createSharedConsumer(topic, "durable").close();
+            assertThrows(JMSException.class, () -> session.unsubscribe("durable"));
+        }, null);
+    }
+
+    /** §8.3.4: another consumer of a shared durable subscription does not give back what a closed one held. */
+    @Test
+    void anotherSharedConsumerLeavesTheHeldMessageAlone() throws JMSException {
+        try (Connection connection = network.createConnection(); Connection sender = network.createConnection()) {
+            connection.setClientID("client");
+            connection.start();
+            Session session = connection.createSession(Session.CLIENT_ACKNOWLEDGE);
+            Topic topic = session.createTopic("t");
+            MessageConsumer consumer = session.createSharedDurableConsumer(topic, "durable");
+            Session sending = sender.createSession();
+            sending.createProducer(sending.createTopic("t")).send(sending.createTextMessage("m"));
+            Message received = consumer.receive(5_000);
+            assertNotNull(received);
+            consumer.close();
+            session.createSharedDurableConsumer(topic, "durable").close();
+            assertThrows(JMSException.class, () -> session.unsubscribe("durable"));
+
+            received.acknowledge();
+
+            assertDoesNotThrow(() -> session.unsubscribe("durable"));
+        }
+    }
+
+    private interface Replaced {
+        void run(Session session, Topic topic, MessageConsumer replacement, Message received) throws JMSException;
+    }
+
+    private interface Left {
+        void check(Message message);
+    }
+
+    /**
+     * A durable consumer receives a message, is closed and is replaced. Then, if {@code left} is
+     * given, what another connection of the same client finds in the subscription is checked.
+     */
+    private void withAReplacedConsumer(int mode, Replaced scenario, Left left) throws JMSException {
+        try (Connection sender = network.createConnection()) {
+            try (Connection connection = network.createConnection()) {
+                connection.setClientID("client");
+                connection.start();
+                Session session = connection.createSession(mode);
+                Topic topic = session.createTopic("t");
+                MessageConsumer consumer = session.createDurableConsumer(topic, "durable");
+                Session sending = sender.createSession();
+                sending.createProducer(sending.createTopic("t")).send(sending.createTextMessage("m"));
+                Message received = consumer.receive(5_000);
+                assertNotNull(received);
+                consumer.close();
+
+                scenario.run(session, topic, session.createDurableConsumer(topic, "durable"), received);
+            }
+            if (left != null) {
+                try (Connection again = network.createConnection()) {
+                    again.setClientID("client");
+                    again.start();
+                    Session session = again.createSession();
+                    left.check(session.createDurableConsumer(session.createTopic("t"), "durable").receive(1_000));
+                }
+            }
         }
     }
 

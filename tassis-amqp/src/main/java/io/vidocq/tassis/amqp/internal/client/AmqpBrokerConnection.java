@@ -1415,12 +1415,14 @@ public final class AmqpBrokerConnection implements BrokerConnection {
             // subscriptions are the broker's, which a broker must be told (it sees a container
             // identifier on every connection).
             boolean global = request.global() || clientId == null;
+            if (request.name() != null) {
+                ReceiverLink taken = replaceClosed(request, global);
+                if (taken != null) {
+                    return taken;
+                }
+            }
             String name = request.name() == null ? "tassis-subscriber-" + names++
                     : subscriptionLinkName(request.name(), request.durable(), request.shared(), global);
-            if (request.name() != null) {
-                // A consumer the application closed may still hold the subscription: see ReceiverLink.close.
-                detachDeferred(link -> request.name().equals(link.subscription));
-            }
             List<Symbol> capabilities = new ArrayList<>();
             capabilities.add(request.temporary() ? CAPABILITY_TEMPORARY_TOPIC : CAPABILITY_TOPIC);
             if (request.shared()) {
@@ -1429,14 +1431,46 @@ public final class AmqpBrokerConnection implements BrokerConnection {
             if (global && request.name() != null) {
                 capabilities.add(CAPABILITY_GLOBAL);
             }
-            return attachReceiver(name,
+            ReceiverLink link = attachReceiver(name,
                     new Source(request.topic(), request.durable() ? 2L : null, request.durable() ? EXPIRY_NEVER : null,
                             null, null, null, null, filter(request.selector(), request.noLocal()), null, null,
                             capabilities),
                     request.topic(), request.name(), request.durable(), false);
+            link.request = request;
+            link.global = global;
+            return link;
         } finally {
             lock.unlock();
         }
+    }
+
+    /**
+     * Deals with the links that closed consumers of a named subscription left behind, before
+     * another consumer of it is attached. A link that still has deliveries to settle is not
+     * detached: the broker would have them back, so a later acknowledge or commit of the session
+     * would be lost, and the subscription could be deleted under them. A shared subscription
+     * leaves it where it is, its links having names of their own; the consumer of an unshared one
+     * takes it over, the name of the link being the subscription's. Under the lock.
+     *
+     * @return the consumer on the link taken over, or {@code null} if a link is to be attached
+     * @throws JMSException if a durable subscription that holds a message would be changed
+     */
+    private ReceiverLink replaceClosed(Subscribing request, boolean global) throws JMSException {
+        Predicate<ReceiverLink> ofIt = link -> request.name().equals(link.subscription)
+                && link.durable == request.durable() && link.global == global;
+        awaitCloses(ofIt);
+        ReceiverLink held = receivers.values().stream()
+                .filter(ofIt.and(link -> link.closed && link.unsettled > 0)).findFirst().orElse(null);
+        if (held != null) {
+            if (held.request.shared() == request.shared() && held.request.describesTheSameAs(request)) {
+                return request.shared() ? null : held.takeOver();
+            }
+            if (request.durable()) {
+                throw holding(request.name());
+            }
+        }
+        detachDeferred(ofIt);
+        return null;
     }
 
     /**
@@ -1515,14 +1549,25 @@ public final class AmqpBrokerConnection implements BrokerConnection {
      */
     private void checkNothingHeld(String name) throws JMSException {
         Predicate<ReceiverLink> ofIt = link -> link.durable && name.equals(link.subscription);
-        // A close under way still counts what it is about to give back. All of them are waited
-        // for before looking: a wait releases the lock, and another consumer may be closed then.
-        while (receivers.values().stream().anyMatch(ofIt.and(link -> link.closing))) {
-            changed.awaitUninterruptibly();
-        }
+        awaitCloses(ofIt);
         if (receivers.values().stream().anyMatch(ofIt.and(link -> link.closed && link.unsettled > 0))) {
-            throw new JMSException("durable subscription " + name
-                    + " has messages in a pending transaction or not acknowledged");
+            throw holding(name);
+        }
+    }
+
+    private static JMSException holding(String name) {
+        return new JMSException("durable subscription " + name
+                + " has messages in a pending transaction or not acknowledged");
+    }
+
+    /**
+     * Waits for the closes under way of some links: one still counts what it is about to give
+     * back. All of them are waited for before the caller looks: a wait releases the lock, and
+     * another consumer may be closed then. Under the lock.
+     */
+    private void awaitCloses(Predicate<ReceiverLink> which) {
+        while (receivers.values().stream().anyMatch(which.and(link -> link.closing))) {
+            changed.awaitUninterruptibly();
         }
     }
 
@@ -1746,6 +1791,10 @@ public final class AmqpBrokerConnection implements BrokerConnection {
         final String subscription;
         final boolean durable;
         final boolean browsing;
+        /** What the subscription was asked to be, or {@code null} for a link that reads none by name. */
+        Subscribing request;
+        /** Whether the name of the subscription is the broker's rather than the client identifier's. */
+        boolean global;
 
         long credit;
         long deliveryCount;
@@ -1763,7 +1812,7 @@ public final class AmqpBrokerConnection implements BrokerConnection {
         long period;
         /** Closed by the application. */
         boolean closed;
-        /** No longer attached: closed and done with, or ended by the broker. */
+        /** No longer attached: closed and done with, ended by the broker, or taken over. */
         boolean detached;
         /** Whether a close is still giving back what the link held. */
         boolean closing;
@@ -2003,6 +2052,28 @@ public final class AmqpBrokerConnection implements BrokerConnection {
             } finally {
                 lock.unlock();
             }
+        }
+
+        /**
+         * Another consumer on this link, once this one is closed: same handle, same deliveries
+         * still to settle, and nothing said to the broker. A new object, so that closing this
+         * consumer again leaves the other alone. Under the lock.
+         */
+        ReceiverLink takeOver() {
+            ReceiverLink next = new ReceiverLink(handle, address, subscription, durable, browsing);
+            next.request = request;
+            next.global = global;
+            next.credit = credit;
+            next.deliveryCount = deliveryCount;
+            next.unsettled = unsettled;
+            for (AmqpDelivery delivery : AmqpBrokerConnection.this.unsettled.values()) {
+                if (delivery.link == this) {
+                    delivery.link = next;
+                }
+            }
+            detached = true;
+            receivers.put(handle, next);
+            return next;
         }
 
         /** Detaches the link, with whatever it still held: the broker gives that back. */

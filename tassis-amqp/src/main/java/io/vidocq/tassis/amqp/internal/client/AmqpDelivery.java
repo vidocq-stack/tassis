@@ -25,7 +25,8 @@ import io.vidocq.tassis.core.internal.message.TassisMessage;
 /** A message the broker sent on a link, known to both by the delivery-id of its transfer. */
 final class AmqpDelivery implements BrokerConnection.Delivery {
 
-    final AmqpBrokerConnection.ReceiverLink link;
+    /** Changes when another consumer takes over the link. Guarded by the lock of the connection. */
+    AmqpBrokerConnection.ReceiverLink link;
     final long id;
     private final TassisMessage message;
     private final int deliveryCount;
