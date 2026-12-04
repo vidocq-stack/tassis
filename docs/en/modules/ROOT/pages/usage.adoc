@@ -103,7 +103,7 @@ Rules that apply to named subscriptions:
 * Creating a consumer on an existing name with the same topic, the same selector and the same `noLocal` value reuses the subscription. Two selectors are the same when their texts are equal.
 * Creating a consumer on an existing name with another topic or another selector deletes the subscription, with its messages, and starts a new one. If the subscription has an open consumer at that moment, the call throws `JMSException` instead.
 * Shared and unshared durable subscriptions share one namespace: a name used by one kind cannot be used by the other, and the attempt throws `JMSException`. Shared non-durable subscriptions have a namespace of their own.
-* `unsubscribe(name)` deletes a durable subscription. It throws `JMSException` while the subscription has an open consumer, and `InvalidDestinationException` when no durable subscription has that name.
+* `unsubscribe(name)` deletes a durable subscription. It throws `JMSException` while the subscription has an open consumer, or while a message received from it is not acknowledged or is in a pending transaction, even once its consumer is closed, and `InvalidDestinationException` when no durable subscription has that name.
 
 Durable subscriptions are kept in the memory of the broker: they survive connections, not the JVM. See xref:reference.adoc#limits[Limits].
 

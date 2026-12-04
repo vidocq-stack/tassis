@@ -1479,7 +1479,9 @@ public final class AmqpBrokerConnection implements BrokerConnection {
         lock.lock();
         try {
             checkUsable();
-            detachDeferred(link -> name.equals(link.subscription));
+            // No link of the subscription is left to detach after this: one that is closed
+            // goes by itself as soon as nothing of it is unsettled.
+            checkNothingHeld(name);
             Attach found = lookUp(name, global);
             // Closed, not merely detached: the subscription goes with the link.
             AmqpError error = detach(found.handle(), true);
@@ -1488,6 +1490,25 @@ public final class AmqpBrokerConnection implements BrokerConnection {
             }
         } finally {
             lock.unlock();
+        }
+    }
+
+    /**
+     * Refuses to delete a durable subscription while this connection still answers for a message
+     * of it (§8.3.5). The broker cannot tell: it deletes a subscription once the link of its
+     * closed consumer is gone, and detaching that link gives those messages back. A shared
+     * subscription that is not durable has names of its own, and is not concerned. Under the lock.
+     */
+    private void checkNothingHeld(String name) throws JMSException {
+        Predicate<ReceiverLink> ofIt = link -> link.durable && name.equals(link.subscription);
+        // A close under way still counts what it is about to give back. All of them are waited
+        // for before looking: a wait releases the lock, and another consumer may be closed then.
+        while (receivers.values().stream().anyMatch(ofIt.and(link -> link.closing))) {
+            changed.awaitUninterruptibly();
+        }
+        if (receivers.values().stream().anyMatch(ofIt.and(link -> link.closed && link.unsettled > 0))) {
+            throw new JMSException("durable subscription " + name
+                    + " has messages in a pending transaction or not acknowledged");
         }
     }
 

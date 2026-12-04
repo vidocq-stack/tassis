@@ -315,7 +315,7 @@ How the seam meets AMQP, from the client's side:
 | `Consumer.close()` | `drain`, then `detach`: put off while the session still answers for deliveries of the link, which a broker gives back when a link goes
 | `browse` | A link in the mode `copy`, credit and `drain` together until the broker has nothing more
 | `createTemporaryQueue`, `deleteTemporaryQueue` | A sending link with a dynamic target, kept until the destination is deleted
-| `unsubscribe` | A receiving link without a source, closed
+| `unsubscribe` | A receiving link without a source, closed. Refused by the client, without asking, while a closed consumer of the subscription has deliveries its session still answers for: the server only gets those back, and cannot know they are still held
 | `onLost` | The reader ended and nobody had closed: every wait ends, and the listener is called on a thread of its own
 |===
 

@@ -363,8 +363,8 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 
 - **Symptom**: `unsubscribe` succeeds although a consumed message is not acknowledged, or is in a pending transaction; the in-VM broker refuses with `JMSException`, and so does a `TassisServer` for Qpid JMS. The subscription is deleted, so a later rollback or recover cannot bring the message back.
 - **Minimal repro**: `NetworkEdgeSemanticsTest.unsubscribeIsRefusedWhileAMessageIsNotAcknowledged` and `...IsInAPendingTransaction`: durable consumer, receive, close the consumer, `unsubscribe`.
-- **Cause hypothesis**: `AmqpBrokerConnection.unsubscribe` calls `detachDeferred` first: it detaches the closed link with what it still holds, so the broker has the delivery back before it checks (`checkNothingHeld`).
-- **Status**: open, reproduced; not fixed. Issue #24; its test is disabled.
+- **Cause**: `AmqpBrokerConnection.unsubscribe` calls `detachDeferred` first: it detaches the closed link with what it still holds, so the broker has the delivery back before it checks (`checkNothingHeld`).
+- **Status**: fixed 2026-12-04 (issue #24). The client refuses before it detaches anything, while a closed consumer's link still has deliveries to settle. A consumer replaced by another on the same subscription is T-053.
 
 ## T-041 · 2026-12-03 · `JMSDeliveryTime` is 0 for a message that crossed the network without a delay
 
@@ -449,3 +449,10 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 - **Minimal repro**: `PreDestroyContextTest` (bean `app.Farewell`).
 - **Cause hypothesis**: `RequestContexts` is then created while the request context is being destroyed, and its own `@PreDestroy` never runs. Possibly Vauban's request context rather than Tassis: not isolated.
 - **Status**: open, reproduced; not fixed. Issue #25; its test is disabled.
+
+## T-053 · 2026-12-04 · over the network, replacing a durable consumer gives back what the session still holds
+
+- **Symptom**: a message is received and not acknowledged, the consumer is closed, the same durable subscription is created again and closed: `unsubscribe` succeeds and the message is lost. The in-VM broker refuses.
+- **Minimal repro**: `NetworkEdgeSemanticsTest.unsubscribeIsRefusedAfterTheHoldingConsumerWasReplaced`.
+- **Cause**: `AmqpBrokerConnection.subscribe` detaches the closed link of the same name (the new link takes that name), so the broker has the delivery back and the client no longer counts it. A later acknowledge of that message by the session does nothing either (by code reading, no test).
+- **Status**: open, reproduced; not fixed; its test is disabled.
