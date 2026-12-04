@@ -385,11 +385,7 @@ public final class AmqpConnection {
             throw new EOFException("the client closed the connection");
         }
         int size = FrameCodec.size(ByteBuffer.wrap(start), maxFrameSize);
-        byte[] frame = new byte[size];
-        System.arraycopy(start, 0, frame, 0, 4);
-        if (in.readNBytes(frame, 4, size - 4) < size - 4) {
-            throw new EOFException("the client closed the connection in the middle of a frame");
-        }
+        byte[] frame = FrameOctets.read(in, start, size);
         return FrameCodec.decode(ByteBuffer.wrap(frame), maxFrameSize);
     }
 

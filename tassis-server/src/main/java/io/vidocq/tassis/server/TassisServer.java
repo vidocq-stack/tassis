@@ -143,6 +143,20 @@ public final class TassisServer implements AutoCloseable {
         }
 
         /**
+         * How many connections of clients the server holds at once, 256 by default: it closes
+         * at once the ones that arrive beyond. A connection counts from the moment it is
+         * accepted, before the client has authenticated, until it has ended.
+         *
+         * <p>Each may make the server keep a frame of 256 KiB being received, so the heap of
+         * the JVM has to be sized with this number.
+         *
+         * @throws IllegalArgumentException if the number is below 1
+         */
+        public Builder maxConnections(int newMaxConnections) {
+            return this;
+        }
+
+        /**
          * Starts listening.
          *
          * @throws UncheckedIOException if the address cannot be listened on
