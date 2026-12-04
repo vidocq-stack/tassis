@@ -496,4 +496,6 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 - **Symptom**: an object message (`x-opt-jms-msg-type` 1) whose body is `amqp-value` null, which Qpid JMS writes for `null` when it uses AMQP types (read in `AmqpTypedObjectDelegate`), is refused by the codec: `AmqpDecodeException: a body of octets is made of data sections`.
 - **Minimal repro**: `JmsMessageCodec.toJms` of such a message (temporary unit probe; not run with a Qpid JMS client).
 - **Cause**: `JmsMessageCodec.body` reads an object message from a binary or from data sections only.
-- **Status**: open, not fixed.
+- **Confirmed (2026-12-04)**: with Qpid JMS 2.11.0, switched to AMQP types by reflection in a temporary interop probe (not committed), `send` of an object message without an object to a `TassisServer` failed with `amqp:decode-error`.
+- **Fix**: a body that is one `amqp-value` null is read as no object; it then travels as the serialized null (T-047). Nothing is deserialized. Test: `JmsMessageCodecTest`. The probe passed after the fix. Other values of the typed encoding (a string, a map, a list) are not covered by this entry.
+- **Status**: fixed 2026-12-04.

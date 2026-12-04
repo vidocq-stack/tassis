@@ -225,7 +225,7 @@ Nothing is reflective. Vauban's annotation processor generates, in the package o
 | The five bodies of a SASL frame (part 5).
 
 | `internal.jms`
-| `JmsMessageCodec`: a `TassisMessage` as an `AmqpMessage`, and back. AMQP defines no such mapping; the conventions are those of Apache Qpid JMS: an annotation for the type of message, two for the kind of destination, the header fields of JMS spread over the header and the properties sections. An object message travels as its serialized form and is never deserialized on the way. One without an object travels as the serialized form of `null`, as Qpid JMS expects; an empty body, which earlier versions wrote, is still read as no object.
+| `JmsMessageCodec`: a `TassisMessage` as an `AmqpMessage`, and back. AMQP defines no such mapping; the conventions are those of Apache Qpid JMS: an annotation for the type of message, two for the kind of destination, the header fields of JMS spread over the header and the properties sections. An object message travels as its serialized form and is never deserialized on the way. One without an object travels as the serialized form of `null`, as Qpid JMS expects; an empty body, which earlier versions wrote, is still read as no object, and so is an `amqp-value` null, which Qpid JMS writes when it uses AMQP types.
 |===
 
 `AmqpTypes.ALL` is the registry of the 40 described types Tassis knows, by numeric and by symbolic descriptor. A described value whose descriptor it does not know stays a `Described`, as the specification asks.

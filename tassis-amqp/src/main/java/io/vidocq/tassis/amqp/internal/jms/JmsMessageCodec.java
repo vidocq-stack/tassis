@@ -471,6 +471,10 @@ public final class JmsMessageCodec {
     private static TassisObjectMessage objectBody(Object value, List<Section> body)
             throws JMSException, AmqpDecodeException {
         TassisObjectMessage object = new TassisObjectMessage();
+        if (body.equals(List.of(new AmqpValue(null)))) {
+            // No object, as Qpid JMS writes it when it uses AMQP types (T-067).
+            return object;
+        }
         byte[] serialized = value instanceof Binary binary ? binary.array() : octets(body);
         // No object: the serialized null, or no octets, as Tassis used to write it (T-047).
         boolean none = serialized.length == 0 || Arrays.equals(serialized, SERIALIZED_NULL);

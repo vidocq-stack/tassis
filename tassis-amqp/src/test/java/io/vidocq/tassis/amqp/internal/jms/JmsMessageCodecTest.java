@@ -227,6 +227,20 @@ class JmsMessageCodecTest {
         }
     }
 
+    /** BUG.md T-067: what Apache Qpid JMS writes for null when it uses AMQP types: no content type. */
+    @Test
+    void anObjectMessageWithoutAnObjectInTheTypedEncodingIsRead() throws Exception {
+        AmqpMessage typed = new AmqpMessage(null, null,
+                new MessageAnnotations(annotations(MSG_TYPE, (byte) 1)), null, null,
+                List.of(new AmqpValue(null)), null);
+
+        TassisObjectMessage read =
+                (TassisObjectMessage) JmsMessageCodec.toJms(AmqpMessage.decode(typed.encode()));
+
+        assertNull(read.serialized());
+        assertNull(read.getObject());
+    }
+
     @Test
     void aMessageWithoutABodyHasNoBodySection() throws Exception {
         AmqpMessage amqp = JmsMessageCodec.toAmqp(new TassisMessage());
