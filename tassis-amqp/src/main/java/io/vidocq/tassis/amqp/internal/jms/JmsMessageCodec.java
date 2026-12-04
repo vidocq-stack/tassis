@@ -203,7 +203,7 @@ public final class JmsMessageCodec {
         while (more) {
             try {
                 fields.add(toAmqpValue(stream.readObject()));
-            } catch (MessageEOFException end) {
+            } catch (MessageEOFException _) {
                 // the way a stream message says it has no more fields
                 more = false;
             }
