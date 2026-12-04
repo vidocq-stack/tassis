@@ -411,16 +411,25 @@ class NetworkEdgeSemanticsTest {
         assertThrows(JMSSecurityException.class, () -> network.createConnection("bob", "one\u0000two"));
     }
 
-    /** TassisBroker.removeUser, usage "Authentication": open connections stay open after a change. */
+    /**
+     * Accepted limit (BUG.md T-049): over the network setClientID opens another connection, which
+     * a password changed in the meantime no longer allows. The connection to the broker is then closed.
+     */
     @Test
-    @Disabled("T-049 (#30): open, see BUG.md")
-    void setClientIdAfterAPasswordChangeLeavesTheOpenConnectionUsable() throws JMSException {
+    void setClientIdAfterAPasswordChangeIsRefusedAndClosesTheConnection() throws JMSException {
         TassisBroker.named(broker).addUser("bob", "one");
         try (Connection connection = network.createConnection("bob", "one")) {
             TassisBroker.named(broker).addUser("bob", "two");
 
-            assertDoesNotThrow(() -> connection.setClientID("late"));
-            assertDoesNotThrow(() -> connection.createSession().createTemporaryQueue());
+            assertThrows(JMSSecurityException.class, () -> connection.setClientID("late"));
+            // A session is made without asking the broker: what needs it fails.
+            Session session = connection.createSession();
+            JMSException closed = assertThrows(JMSException.class, session::createTemporaryQueue);
+            assertTrue(closed.getMessage().contains("closed"), closed.getMessage());
+        }
+        // The identifier is held by nobody.
+        try (Connection next = network.createConnection("bob", "two")) {
+            assertDoesNotThrow(() -> next.setClientID("late"));
         }
     }
 }

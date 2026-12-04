@@ -425,11 +425,11 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 
 ## T-049 · 2026-12-03 · `setClientID` on a network connection fails and kills it after a password change
 
-- **Symptom**: An open, unused connection whose user changed password: `setClientID` throws `JMSSecurityException`, and later calls fail with `the connection is closed`. In the JVM it succeeds.
-- **Minimal repro**: `NetworkEdgeSemanticsTest.setClientIdAfterAPasswordChangeLeavesTheOpenConnectionUsable`.
+- **Symptom**: An open, unused connection whose user changed password: `setClientID` throws `JMSSecurityException`, and later calls that need the broker fail with `the connection is closed`. In the JVM it succeeds.
+- **Minimal repro**: `NetworkEdgeSemanticsTest.setClientIdAfterAPasswordChangeIsRefusedAndClosesTheConnection`.
 - **Cause hypothesis**: `claimClientId` disconnects and authenticates again; both the new attempt and the fallback `establish(null)` use the old password.
-- **Analysis (2026-12-04)**: AMQP names a connection by the `container-id` of its one `open`, so an authenticated connection cannot be given an identifier afterwards without a Tassis convention. Delaying `open` until the first use would keep the authentication made at `createConnection`, but a `TassisServer` gives a client 10 s to open (by code reading, not tried). Keeping the first connection until the second one is accepted would not kill it, but `setClientID` would still throw `JMSSecurityException`, and the test as written would stay red.
-- **Status**: open, reproduced; not fixed, waiting for a decision. Issue #30; its test is disabled.
+- **Analysis (2026-12-04)**: AMQP names a connection by the `container-id` of its one `open`, so an authenticated connection cannot be given an identifier afterwards without a Tassis convention. Delaying `open` until the first use would keep the authentication made at `createConnection`, but a `TassisServer` gives a client 10 s to open (by code reading, not tried). Keeping the first connection until the second one is accepted would not kill it, but `setClientID` would still throw `JMSSecurityException`.
+- **Status**: accepted limit, by decision (2026-12-04); not fixed. Documented in the usage page; the test states the behaviour. Issue #30.
 
 ## T-050 · 2026-12-03 · the pool keeps lending connections for credentials the broker now refuses
 
