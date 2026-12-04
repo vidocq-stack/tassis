@@ -23,10 +23,43 @@ which question it answers, and `Rig` who is behind the name of a provider.
 
 ---
 
+## BENCH-20261204-02 — the pool asks the network nothing again (T-050)
+
+- **Date**: 2026-12-04
+- **Commit**: `4dbcc7c` (`origin/main`) and `cad1a72` (the fix of T-050 for the broker of the
+  JVM only)
+- **JVM**: Temurin 25+36-LTS, default flags
+- **Hardware**: AMD Ryzen 7 5800X (8 cores, 16 threads), 16 GB given to WSL2
+- **OS**: Ubuntu 20.04.6 LTS under WSL2, Linux 5.15.167.4
+- **Why**: to confirm that the cost of BENCH-20261204-01 is gone with the round trip.
+- **Exact command**, one jar for each commit, run alone, main and branch alternately, twice:
+  ```bash
+  ./mvnw -ntp -B -Pbench -pl tassis-bench -am clean verify -DskipTests   # Maven 3.9.16
+  java -jar benchmarks.jar PoolBench -p broker=network -prof gc
+  ```
+- **Results** (`PoolBench.openAndClose`, broker=network, mode ss, 20 measures a line):
+  ```
+  jar     run  source        Score       Error  Units      Alloc
+  main    1    direct     1279.128  ±  47.093  us/op    85470 B/op
+  main    1    pooled       10.960  ±   2.884  us/op      972 B/op
+  branch  1    direct     1290.276  ±  54.730  us/op    85194 B/op
+  branch  1    pooled       10.124  ±   3.693  us/op      941 B/op
+  main    2    direct     1294.107  ±  53.524  us/op    85479 B/op
+  main    2    pooled       10.150  ±   3.076  us/op      956 B/op
+  branch  2    direct     1301.470  ±  64.292  us/op    85509 B/op
+  branch  2    pooled       10.214  ±   3.232  us/op      964 B/op
+  ```
+- **Delta**: none beyond the errors between the two jars. A pooled borrow takes 10.1 to 10.2 µs
+  on the branch and 10.2 to 11.0 µs on `origin/main`, against 325 to 332 µs with the round trip
+  (BENCH-20261204-01).
+
+---
+
 ## BENCH-20261204-01 — asking a Tassis server before lending a kept connection (T-050)
 
 > **The approach measured here was dropped before merge** (T-050): the pool asks a broker of
-> the network nothing. The figures of the branch below are not those of any release.
+> the network nothing (BENCH-20261204-02). The figures of the branch below are not those of
+> any release.
 
 - **Date**: 2026-12-04
 - **Commit**: `4dbcc7c` (`origin/main`) and `1247176` (the fix of T-050)
