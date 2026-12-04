@@ -166,6 +166,20 @@ public class TassisMessage implements Message {
         correlationId = correlationID == null ? null : new String(correlationID, StandardCharsets.UTF_8);
     }
 
+    /**
+     * Sets both forms of the correlation identifier: what a transport does for one that is made
+     * of octets, whose text says more than the octets decoded.
+     */
+    public final void setCorrelationID(String text, byte[] octets) {
+        correlationId = text;
+        correlationIdBytes = octets.clone();
+    }
+
+    /** Whether the correlation identifier was set as octets, which a transport then keeps. */
+    public final boolean hasCorrelationIdBytes() {
+        return correlationIdBytes != null;
+    }
+
     @Override
     public void setJMSCorrelationID(String correlationID) {
         correlationId = correlationID;

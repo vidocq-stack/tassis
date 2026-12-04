@@ -41,7 +41,9 @@ import jakarta.jms.MessageConsumer;
 import jakarta.jms.Queue;
 import jakarta.jms.Session;
 import jakarta.jms.TemporaryQueue;
+import jakarta.jms.TemporaryTopic;
 import jakarta.jms.Topic;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -180,7 +182,6 @@ class NetworkEdgeSemanticsTest {
 
     /** §3.4.13: without a delay, the delivery time is the time of the send, as in the JVM. */
     @Test
-    @Disabled("T-041 (#26): open, see BUG.md")
     void deliveryTimeReachesTheConsumerWithoutADelay() throws JMSException {
         try (Connection connection = network.createConnection()) {
             Message received = roundTrip(connection, connection.createSession().createMessage());
@@ -191,7 +192,6 @@ class NetworkEdgeSemanticsTest {
 
     /** §3.4.5: a correlation identifier set as bytes is returned as those bytes, as in the JVM. */
     @Test
-    @Disabled("T-042 (#26): open, see BUG.md")
     void correlationIdBytesAreKept() throws JMSException {
         byte[] identifier = {(byte) 0xff, 0, (byte) 0x80};
         try (Connection connection = network.createConnection()) {
@@ -214,7 +214,6 @@ class NetworkEdgeSemanticsTest {
 
     /** §6.2.2: a temporary destination is consumed by the connection that created it only. */
     @Test
-    @Disabled("T-043 (#26): open, see BUG.md")
     void aTemporaryReplyToStaysTemporary() throws JMSException {
         try (Connection requester = network.createConnection(); Connection replier = network.createConnection()) {
             requester.start();
@@ -280,6 +279,73 @@ class NetworkEdgeSemanticsTest {
     private static void assertNeverDelivered(Message browsed) throws JMSException {
         assertFalse(browsed.getJMSRedelivered(), "JMSRedelivered");
         assertFalse(browsed.propertyExists("JMSXDeliveryCount"), "JMSXDeliveryCount");
+    }
+
+    /** §6.2.2: the connection that created a temporary queue may consume it by a reply-to naming it. */
+    @Test
+    void theOwnerConsumesItsTemporaryQueueByAReplyToThatCameBack() throws JMSException {
+        try (Connection connection = network.createConnection()) {
+            Session session = connection.createSession();
+            TemporaryQueue replies = session.createTemporaryQueue();
+            Message message = session.createMessage();
+            message.setJMSReplyTo(replies);
+            Queue replyTo = (Queue) roundTrip(connection, message).getJMSReplyTo();
+            session.createProducer(replyTo).send(session.createTextMessage("answer"));
+
+            assertNotNull(session.createConsumer(replyTo).receive(5_000));
+        }
+    }
+
+    /** §6.2.2: another connection sends to a reply-to queue, and cannot once it is deleted. */
+    @Test
+    void aTemporaryReplyToIsSentToUntilItIsDeleted() throws JMSException {
+        try (Connection requester = network.createConnection(); Connection replier = network.createConnection()) {
+            requester.start();
+            Session asking = requester.createSession();
+            TemporaryQueue replies = asking.createTemporaryQueue();
+            Message request = asking.createMessage();
+            request.setJMSReplyTo(replies);
+            Queue replyTo = (Queue) roundTrip(replier, request).getJMSReplyTo();
+            Session answering = replier.createSession();
+            answering.createProducer(replyTo).send(answering.createTextMessage("answer"));
+            MessageConsumer consumer = asking.createConsumer(replies);
+            assertNotNull(consumer.receive(5_000));
+
+            consumer.close();
+            replies.delete();
+
+            assertThrows(JMSException.class,
+                    () -> answering.createProducer(replyTo).send(answering.createMessage()));
+        }
+    }
+
+    /** §6.2.2: the same for a temporary topic. */
+    @Test
+    void aTemporaryTopicReplyToStaysTemporary() throws JMSException {
+        try (Connection requester = network.createConnection(); Connection replier = network.createConnection()) {
+            TemporaryTopic replies = requester.createSession().createTemporaryTopic();
+            Message request = requester.createSession().createMessage();
+            request.setJMSReplyTo(replies);
+            Message received = roundTrip(replier, request);
+
+            Topic replyTo = assertInstanceOf(TemporaryTopic.class, received.getJMSReplyTo());
+            assertEquals(replies.getTopicName(), replyTo.getTopicName());
+            assertThrows(JMSException.class, () -> replier.createSession().createConsumer(replyTo));
+        }
+    }
+
+    /** §3.4.5: octets that are the UTF-8 of a text read as that text, as in the JVM. */
+    @Test
+    void correlationIdBytesOfATextReadAsTheText() throws JMSException {
+        byte[] identifier = "order 42".getBytes(StandardCharsets.UTF_8);
+        try (Connection connection = network.createConnection()) {
+            Message message = connection.createSession().createMessage();
+            message.setJMSCorrelationIDAsBytes(identifier);
+            Message received = roundTrip(connection, message);
+
+            assertEquals("order 42", received.getJMSCorrelationID());
+            assertArrayEquals(identifier, received.getJMSCorrelationIDAsBytes());
+        }
     }
 
     /** §6.1.1, RFC 4616 §2: a declared user with 255 octets of name and password connects. */

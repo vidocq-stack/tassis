@@ -705,7 +705,7 @@ public sealed class TassisSession implements QueueSession, TopicSession permits 
         checkOpen();
         Destinations.Address address = Destinations.resolve(destination);
         Selector selector = Selector.parse(messageSelector);
-        if (address.temporary() && address.owner() != connection) {
+        if (!address.consumableBy(connection)) {
             throw new JMSException("temporary destination " + destination + " belongs to another connection");
         }
         if (address.topic()) {
@@ -795,7 +795,7 @@ public sealed class TassisSession implements QueueSession, TopicSession permits 
         if (durable && !shared && connection.clientId() == null) {
             throw new IllegalStateException("an unshared durable subscription needs a client identifier");
         }
-        if (address.temporary() && address.owner() != connection) {
+        if (!address.consumableBy(connection)) {
             throw new JMSException("temporary topic " + topic + " belongs to another connection");
         }
         return subscribe(topic, address, name, durable, shared, noLocal, selector);

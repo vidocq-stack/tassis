@@ -39,6 +39,8 @@ import io.vidocq.tassis.amqp.internal.types.ULong;
 import io.vidocq.tassis.amqp.internal.types.UShort;
 import io.vidocq.tassis.core.TassisQueue;
 import io.vidocq.tassis.core.TassisTopic;
+import io.vidocq.tassis.core.internal.message.RemoteTemporaryQueue;
+import io.vidocq.tassis.core.internal.message.RemoteTemporaryTopic;
 import io.vidocq.tassis.core.internal.message.TassisBytesMessage;
 import io.vidocq.tassis.core.internal.message.TassisMapMessage;
 import io.vidocq.tassis.core.internal.message.TassisMessage;
@@ -57,6 +59,7 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -201,9 +204,7 @@ public final class JmsMessageCodec {
         }
 
         String messageId = message.getJMSMessageID();
-        String correlationId = message.getJMSCorrelationID();
-        Object correlation = correlationId != null && correlationId.startsWith(ID_PREFIX)
-                ? toIdObject(correlationId) : correlationId;
+        Object correlation = correlationOf(message);
         Properties properties = new Properties(messageId == null ? null : toIdObject(messageId), null,
                 addressOf(destination), message.getJMSType(), addressOf(replyTo), correlation, contentType, null,
                 expiration == 0 ? null : new Timestamp(expiration), timestamp == 0 ? null : new Timestamp(timestamp),
@@ -212,6 +213,22 @@ public final class JmsMessageCodec {
         return new AmqpMessage(header, null, new MessageAnnotations(annotations),
                 properties.describedValue().isEmpty() ? null : properties,
                 application.isEmpty() ? null : new ApplicationProperties(application), body, null);
+    }
+
+    /**
+     * The correlation-id of a message. One that was set as octets travels as a binary, as Qpid
+     * JMS has it, when no string could give the same octets back; one whose octets are the UTF-8
+     * of a text of the application travels as that string, which both forms then read as in the
+     * JVM and which a selector can match.
+     */
+    private static Object correlationOf(TassisMessage message) throws JMSException {
+        String text = message.getJMSCorrelationID();
+        if (message.hasCorrelationIdBytes()) {
+            byte[] octets = message.getJMSCorrelationIDAsBytes();
+            return text.startsWith(ID_PREFIX) || !Arrays.equals(octets, text.getBytes(StandardCharsets.UTF_8))
+                    ? new Binary(octets) : text;
+        }
+        return text != null && text.startsWith(ID_PREFIX) ? toIdObject(text) : text;
     }
 
     /**
@@ -227,8 +244,8 @@ public final class JmsMessageCodec {
     }
 
     private static byte kindOf(Destination destination) throws JMSException {
-        // A temporary destination that crossed a broker comes back as a plain one of its name:
-        // the names a Tassis broker gives them say what they are.
+        // A temporary destination a client named by a plain object of its name: the names a
+        // Tassis broker gives them say what they are.
         String name = addressOf(destination);
         boolean temporary = destination instanceof jakarta.jms.TemporaryQueue
                 || destination instanceof jakarta.jms.TemporaryTopic
@@ -300,7 +317,9 @@ public final class JmsMessageCodec {
             if (properties.messageId() != null) {
                 message.setJMSMessageID(toIdString(properties.messageId()));
             }
-            if (properties.correlationId() != null) {
+            if (properties.correlationId() instanceof Binary binary) {
+                message.setCorrelationID(toIdString(binary), binary.bytes());
+            } else if (properties.correlationId() != null) {
                 message.setJMSCorrelationID(toCorrelationString(properties.correlationId()));
             }
             if (properties.creationTime() != null) {
@@ -312,7 +331,7 @@ public final class JmsMessageCodec {
             }
             message.setJMSType(properties.subject());
             message.setJMSDestination(destination(properties.to(), annotations.get(DESTINATION_TYPE)));
-            message.setJMSReplyTo(destination(properties.replyTo(), annotations.get(REPLY_TO_TYPE)));
+            message.setJMSReplyTo(replyTo(properties.replyTo(), annotations.get(REPLY_TO_TYPE)));
             if (properties.groupId() != null) {
                 message.setStringProperty(GROUP_ID, properties.groupId());
             }
@@ -328,6 +347,9 @@ public final class JmsMessageCodec {
             message.setJMSDeliveryTime(deliveryTime.longValue());
         } else if (annotations.get(DELIVERY_TIME) instanceof Timestamp deliveryTime) {
             message.setJMSDeliveryTime(deliveryTime.millis());
+        } else {
+            // Said only when there is a delay: without one it is the time of the send (§3.4.13).
+            message.setJMSDeliveryTime(timestamp);
         }
 
         if (amqp.applicationProperties() != null) {
@@ -500,6 +522,22 @@ public final class JmsMessageCodec {
         boolean topic = kind instanceof Number number
                 && (number.byteValue() == KIND_TOPIC || number.byteValue() == KIND_TEMPORARY_TOPIC);
         return topic ? new TassisTopic(name) : new TassisQueue(name);
+    }
+
+    /**
+     * Where to reply, temporary if the annotation says so. The destination of a message is read
+     * as a plain one whatever its kind: the server routes by it.
+     */
+    private static Destination replyTo(Object address, Object kind) {
+        if (address instanceof String name && !name.isEmpty() && kind instanceof Number number) {
+            if (number.byteValue() == KIND_TEMPORARY_QUEUE) {
+                return new RemoteTemporaryQueue(name);
+            }
+            if (number.byteValue() == KIND_TEMPORARY_TOPIC) {
+                return new RemoteTemporaryTopic(name);
+            }
+        }
+        return destination(address, kind);
     }
 
     /** A value AMQP carries, as the nearest type Jakarta Messaging has, or {@link #UNSUPPORTED}. */

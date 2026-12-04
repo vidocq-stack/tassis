@@ -87,6 +87,18 @@ class DelayedMessagesTest {
         return delivery == null ? null : ((TextMessage) delivery.message()).getText();
     }
 
+    /** A client of the network stamps with its own clock: without a delay, nothing waits for it. */
+    @Test
+    void aMessageWhoseDeliveryTimeIsItsTimestampIsDueWhateverTheClockSays() throws Exception {
+        Outgoing ahead = message("orders", false, "ahead", 0, 4);
+        long clientNow = System.currentTimeMillis() + AN_HOUR;
+        ahead.message().setJMSTimestamp(clientNow);
+        ahead.message().setJMSDeliveryTime(clientNow);
+        connection.send(ahead);
+
+        assertEquals("ahead", text(connection.attach("orders", false, null).receive(SOON, true)));
+    }
+
     // ---- what it is for ----------------------------------------------------------
 
     @Test

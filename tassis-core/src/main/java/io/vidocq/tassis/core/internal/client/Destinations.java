@@ -21,6 +21,8 @@ package io.vidocq.tassis.core.internal.client;
 
 import io.vidocq.tassis.core.TassisQueue;
 import io.vidocq.tassis.core.TassisTopic;
+import io.vidocq.tassis.core.internal.message.RemoteTemporaryQueue;
+import io.vidocq.tassis.core.internal.message.RemoteTemporaryTopic;
 import jakarta.jms.Destination;
 import jakarta.jms.InvalidDestinationException;
 import jakarta.jms.Queue;
@@ -32,12 +34,14 @@ final class Destinations {
     /**
      * A destination as the broker knows it.
      *
-     * @param owner the connection a temporary destination belongs to, {@code null} otherwise
+     * @param owner the connection that created a temporary destination, {@code null} if the
+     *        destination is not temporary or came by the network, which does not say who did
      */
-    record Address(String name, boolean topic, TassisConnection owner) {
+    record Address(String name, boolean topic, boolean temporary, TassisConnection owner) {
 
-        boolean temporary() {
-            return owner != null;
+        /** Whether {@code connection} may consume from this destination (§6.2.2). */
+        boolean consumableBy(TassisConnection connection) {
+            return !temporary || owner == connection || owner == null && connection.created(name);
         }
     }
 
@@ -52,20 +56,23 @@ final class Destinations {
     static Address resolve(Destination destination) throws InvalidDestinationException {
         return switch (destination) {
             case null -> throw new InvalidDestinationException("the destination is null");
-            case TassisQueue queue -> new Address(queue.getQueueName(), false, null);
-            case TassisTopic topic -> new Address(topic.getTopicName(), true, null);
+            case TassisQueue queue -> new Address(queue.getQueueName(), false, false, null);
+            case TassisTopic topic -> new Address(topic.getTopicName(), true, false, null);
             case TassisTemporaryQueue temporary -> {
                 if (temporary.isDeleted()) {
                     throw new InvalidDestinationException("temporary queue " + temporary + " has been deleted");
                 }
-                yield new Address(temporary.getQueueName(), false, temporary.owner());
+                yield new Address(temporary.getQueueName(), false, true, temporary.owner());
             }
             case TassisTemporaryTopic temporary -> {
                 if (temporary.isDeleted()) {
                     throw new InvalidDestinationException("temporary topic " + temporary + " has been deleted");
                 }
-                yield new Address(temporary.getTopicName(), true, temporary.owner());
+                yield new Address(temporary.getTopicName(), true, true, temporary.owner());
             }
+            // Whether it still exists is for the broker to say when it is used.
+            case RemoteTemporaryQueue remote -> new Address(remote.name(), false, true, null);
+            case RemoteTemporaryTopic remote -> new Address(remote.name(), true, true, null);
             default -> throw new InvalidDestinationException(
                     destination.getClass().getName() + " is not a Tassis destination");
         };

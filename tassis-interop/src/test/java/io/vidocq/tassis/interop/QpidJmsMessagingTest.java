@@ -19,6 +19,8 @@
  */
 package io.vidocq.tassis.interop;
 
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -30,10 +32,12 @@ import io.vidocq.tassis.core.TassisConnectionFactory;
 import io.vidocq.tassis.server.TassisServer;
 import jakarta.jms.Connection;
 import jakarta.jms.ConnectionFactory;
+import jakarta.jms.Destination;
 import jakarta.jms.InvalidDestinationException;
 import jakarta.jms.InvalidSelectorException;
 import jakarta.jms.JMSContext;
 import jakarta.jms.JMSException;
+import jakarta.jms.JMSRuntimeException;
 import jakarta.jms.Message;
 import jakarta.jms.MessageConsumer;
 import jakarta.jms.MessageProducer;
@@ -45,6 +49,7 @@ import jakarta.jms.TemporaryTopic;
 import jakarta.jms.TextMessage;
 import jakarta.jms.Topic;
 import jakarta.jms.TransactionRolledBackException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -328,6 +333,58 @@ class QpidJmsMessagingTest {
         }
 
         assertEquals("pong from the JVM", text(session.createConsumer(replies).receive(SOON)));
+    }
+
+    @Test
+    void correlationIdentifiersOfOctetsAndDeliveryTimeCrossBothWays() throws Exception {
+        Session session = connect().createSession();
+        Queue toJvm = session.createQueue("from-qpid");
+        Queue toQpid = session.createQueue("from-the-jvm");
+        byte[] octets = {(byte) 0xff, 0, (byte) 0x80};
+        byte[] textual = "order 42".getBytes(StandardCharsets.UTF_8);
+
+        try (JMSContext inVm = new TassisConnectionFactory(brokerName).createContext()) {
+            Message sent = session.createMessage();
+            sent.setJMSCorrelationIDAsBytes(octets);
+            session.createProducer(toJvm).send(sent);
+            Message received = inVm.createConsumer(inVm.createQueue("from-qpid")).receive(SOON);
+            assertArrayEquals(octets, received.getJMSCorrelationIDAsBytes());
+            assertEquals(received.getJMSTimestamp(), received.getJMSDeliveryTime());
+
+            for (byte[] identifier : List.of(octets, textual)) {
+                Message answer = inVm.createMessage();
+                answer.setJMSCorrelationIDAsBytes(identifier);
+                inVm.createProducer().send(inVm.createQueue("from-the-jvm"), answer);
+            }
+        }
+
+        MessageConsumer consumer = session.createConsumer(toQpid);
+        Message binary = consumer.receive(SOON);
+        assertArrayEquals(octets, binary.getJMSCorrelationIDAsBytes());
+        assertEquals(binary.getJMSTimestamp(), binary.getJMSDeliveryTime());
+        assertEquals("order 42", consumer.receive(SOON).getJMSCorrelationID());
+    }
+
+    @Test
+    void aTemporaryReplyToIsTemporaryForATassisClientToo() throws Exception {
+        Session session = connect().createSession();
+        TemporaryQueue replies = session.createTemporaryQueue();
+        Message request = session.createMessage();
+        request.setJMSReplyTo(replies);
+        session.createProducer(session.createQueue("requests")).send(request);
+
+        try (JMSContext inVm = new TassisConnectionFactory(brokerName).createContext()) {
+            Message received = inVm.createConsumer(inVm.createQueue("requests")).receive(SOON);
+            Destination replyTo = received.getJMSReplyTo();
+            assertInstanceOf(TemporaryQueue.class, replyTo);
+            assertThrows(JMSRuntimeException.class, () -> inVm.createConsumer(replyTo));
+            Message answer = inVm.createMessage();
+            answer.setJMSReplyTo(inVm.createTemporaryQueue());
+            inVm.createProducer().send(replyTo, answer);
+
+            assertInstanceOf(TemporaryQueue.class,
+                    session.createConsumer(replies).receive(SOON).getJMSReplyTo());
+        }
     }
 
     @Test

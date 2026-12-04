@@ -376,6 +376,7 @@ session.createProducer(received.getJMSReplyTo()).send(session.createTextMessage(
 * `delete()` throws `JMSException` while the destination has a consumer.
 * A temporary destination is deleted when its connection is closed.
 * Using a deleted temporary destination throws `InvalidDestinationException`.
+* A `JMSReplyTo` that came by the network is still a `TemporaryQueue` or a `TemporaryTopic`: the same rule applies to who consumes from it. Its `delete()` throws `JMSException`, even for the connection that created the destination, which deletes it through the object `createTemporaryQueue` or `createTemporaryTopic` returned.
 
 == Queue browsers
 
@@ -651,6 +652,7 @@ What to know:
 * **The users are those of the broker.** A secured broker (see <<authentication>>) asks a client of the network for the name and the password of a declared user, and offers anonymous access only if it allows it. A refused client gets a `JMSSecurityException` from its own provider.
 * **A client of the network has the whole of Jakarta Messaging.** Queues and topics, the four kinds of subscription and `unsubscribe`, message selectors, temporary destinations, local transactions, queue browsers, delivery delay: what the application of the JVM has, a client such as Qpid JMS has too. What AMQP 1.0 does not carry is distributed transactions: there is no XA over the network.
 * **A client that vanishes loses nothing.** What it had received and not acknowledged goes back to its queue and is delivered again, marked as a redelivery. A transaction it had not committed is rolled back, its temporary destinations are deleted and its non-durable subscriptions end; its durable subscriptions stay.
+* **A correlation identifier set as bytes arrives as those bytes.** When they are the UTF-8 form of a text that does not start with `ID:`, they travel as that string and `getJMSCorrelationID()` returns it, as in the JVM. Any other bytes travel as an AMQP binary, as Apache Qpid JMS sends them, and `getJMSCorrelationID()` then returns `ID:AMQP_BINARY:` followed by their hexadecimal form, which is also what a selector compares.
 * **A client identifier is the container identifier of AMQP.** A client that sets one (`Connection.setClientID`, or `jms.clientID` with Qpid JMS) gets its durable and shared subscriptions scoped by it, as in the JVM; one that sets none shares them with every other such client.
 * **A client that prefetches may see a message more than once.** A client such as Qpid JMS asks for many messages ahead of the application. A message it gives back while it closes can be sent to it again before it is gone, so `JMSXDeliveryCount` may grow by more than one.
 * **Closing the server ends the connections, not the broker.** The messages stay, for the clients of the JVM and for a server started later.

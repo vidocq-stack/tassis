@@ -370,22 +370,22 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 
 - **Symptom**: The consumer reads 0; the in-VM broker gives the time of the send (§3.4.13). Seen on every route through AMQP.
 - **Minimal repro**: `NetworkEdgeSemanticsTest.deliveryTimeReachesTheConsumerWithoutADelay`.
-- **Cause hypothesis**: `JmsMessageCodec` writes `x-opt-delivery-time` only when it is after the timestamp, and `read` has no default when it is absent.
-- **Status**: open, reproduced; not fixed. Issue #26; its test is disabled.
+- **Cause** (established): the codec writes `x-opt-delivery-time` only when there is a delay (the Qpid JMS convention) and had no default when reading. The read now takes the timestamp. The broker also no longer holds back a message whose delivery time is not after its timestamp, so that a sender whose clock is ahead does not delay its messages by that default.
+- **Status**: fixed (issue #26); `NetworkEdgeSemanticsTest.deliveryTimeReachesTheConsumerWithoutADelay` and its neighbours.
 
 ## T-042 · 2026-12-03 · a correlation identifier set as bytes is corrupted over the network
 
 - **Symptom**: `{FF, 00, 80}` is received as `EF BF BD 00 EF BF BD`. A binary correlation-id sent by Qpid JMS is read as the text `ID:AMQP_BINARY:FF0080`, and its bytes are those of that text.
 - **Minimal repro**: `NetworkEdgeSemanticsTest.correlationIdBytesAreKept`.
-- **Cause hypothesis**: `toAmqp` only reads `getJMSCorrelationID()`, the UTF-8 decoding of the bytes; the codec never uses `TassisMessage`'s `correlationIdBytes`.
-- **Status**: open, reproduced; not fixed. Issue #26; its test is disabled.
+- **Cause** (established): the codec only read and wrote the string form. Octets that are not the UTF-8 form of a text of the application now travel as an AMQP binary, and a binary is read with both its octets and its `ID:AMQP_BINARY:` text.
+- **Status**: fixed (issue #26); `NetworkEdgeSemanticsTest.correlationIdBytesAreKept` and its neighbours.
 
 ## T-043 · 2026-12-03 · a temporary reply-to loses its temporary nature over the network
 
 - **Symptom**: `getJMSReplyTo()` is a plain `TassisQueue` (or `TassisTopic`), so another connection may consume the temporary queue (§6.2.2). In the JVM the same program is refused.
 - **Minimal repro**: `NetworkEdgeSemanticsTest.aTemporaryReplyToStaysTemporary`.
-- **Cause hypothesis**: `JmsMessageCodec.destination` ignores the temporary kinds of `x-opt-jms-reply-to` (said in a comment of `kindOf`, not in the documented limits). Separately, `session.createQueue(temporaryName)` lets any connection consume a temporary queue, in the JVM too: no test, to be decided with this one.
-- **Status**: open, reproduced; not fixed. Issue #26; its test is disabled.
+- **Cause** (established): the codec ignored the temporary kinds of `x-opt-jms-reply-to`. A reply-to of those kinds is now read as a `TemporaryQueue` or `TemporaryTopic`, which only the connection that created it consumes from. The check is the client's, as in the JVM. **Still open, to be decided**: `session.createQueue(temporaryName)` lets any connection consume a temporary queue, in the JVM and over the network, and the server does not check the owner of a temporary destination when a link attaches to it. `JMSDestination` of a message received by the network is still a plain destination.
+- **Status**: fixed (issue #26); `NetworkEdgeSemanticsTest.aTemporaryReplyToStaysTemporary` and its neighbours.
 
 ## T-044 · 2026-12-03 · a resent message browses as redelivered
 

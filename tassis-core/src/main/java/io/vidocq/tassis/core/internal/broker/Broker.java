@@ -712,13 +712,15 @@ public final class Broker {
      * Whether the delivery time of a message has come (§7.9). Under the lock. Nearly every
      * message is sent without a delay and is due the moment it arrives: the time a receive last
      * read is enough to tell, and the clock is only read for a message that is ahead of it.
+     * A delivery time that is not after the timestamp is no delay: both are the sender's clock,
+     * which for a client of the network may be ahead of the broker's.
      */
     private boolean isDue(TassisMessage message) {
         long time = message.getJMSDeliveryTime();
         if (time > clock) {
             clock = Math.max(clock, System.currentTimeMillis());
         }
-        return time <= clock;
+        return time <= clock || time <= message.getJMSTimestamp();
     }
 
     private void store(Storage storage, TassisMessage message) {

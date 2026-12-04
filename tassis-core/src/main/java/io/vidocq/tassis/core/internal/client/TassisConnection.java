@@ -37,6 +37,8 @@ import jakarta.jms.Topic;
 import jakarta.jms.TopicConnection;
 import jakarta.jms.TopicSession;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -67,6 +69,8 @@ public sealed class TassisConnection implements QueueConnection, TopicConnection
     // The temporary destinations this connection created: a lent connection deletes them itself.
     private final List<TassisTemporaryQueue> temporaryQueues = new CopyOnWriteArrayList<>();
     private final List<TassisTemporaryTopic> temporaryTopics = new CopyOnWriteArrayList<>();
+    // The names of all of them: how a destination that came back by the network is known as ours.
+    private final Set<String> createdTemporaries = ConcurrentHashMap.newKeySet();
     private volatile boolean lost;
     // A client identifier was asked for and refused: what state that left the link in is unknown.
     private volatile boolean spoiled;
@@ -133,9 +137,15 @@ public sealed class TassisConnection implements QueueConnection, TopicConnection
         sessions.remove(session);
     }
 
+    /** Whether this connection created the temporary destination of that name. */
+    boolean created(String temporaryName) {
+        return createdTemporaries.contains(temporaryName);
+    }
+
     /** A temporary destination lasts as long as its connection: the broker deletes it with it (§6.2.2). */
     TassisTemporaryQueue createTemporaryQueue() throws JMSException {
         TassisTemporaryQueue queue = new TassisTemporaryQueue(this, link.createTemporaryQueue());
+        createdTemporaries.add(queue.getQueueName());
         if (recycler != null) {
             temporaryQueues.add(queue);
             if (closed) {
@@ -150,6 +160,7 @@ public sealed class TassisConnection implements QueueConnection, TopicConnection
 
     TassisTemporaryTopic createTemporaryTopic() throws JMSException {
         TassisTemporaryTopic topic = new TassisTemporaryTopic(this, link.createTemporaryTopic());
+        createdTemporaries.add(topic.getTopicName());
         if (recycler != null) {
             temporaryTopics.add(topic);
             if (closed) {

@@ -45,6 +45,8 @@ import io.vidocq.tassis.amqp.internal.types.UInt;
 import io.vidocq.tassis.amqp.internal.types.ULong;
 import io.vidocq.tassis.core.TassisQueue;
 import io.vidocq.tassis.core.TassisTopic;
+import io.vidocq.tassis.core.internal.message.RemoteTemporaryQueue;
+import io.vidocq.tassis.core.internal.message.RemoteTemporaryTopic;
 import io.vidocq.tassis.core.internal.message.TassisBytesMessage;
 import io.vidocq.tassis.core.internal.message.TassisMapMessage;
 import io.vidocq.tassis.core.internal.message.TassisMessage;
@@ -54,6 +56,8 @@ import io.vidocq.tassis.core.internal.message.TassisTextMessage;
 import jakarta.jms.DeliveryMode;
 import jakarta.jms.JMSException;
 import jakarta.jms.MessageEOFException;
+import jakarta.jms.TemporaryQueue;
+import jakarta.jms.TemporaryTopic;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -334,6 +338,52 @@ class JmsMessageCodecTest {
 
         assertEquals("order 42", JmsMessageCodec.toAmqp(message).properties().correlationId());
         assertEquals("order 42", roundTrip(message).getJMSCorrelationID());
+    }
+
+    @Test
+    void theDeliveryTimeWithoutADelayIsTheTimestamp() throws Exception {
+        TassisMessage message = new TassisMessage();
+        message.setJMSTimestamp(1_000_000L);
+        message.setJMSDeliveryTime(1_000_000L);
+
+        assertFalse(JmsMessageCodec.toAmqp(message).messageAnnotations().value()
+                .containsKey(Symbol.of("x-opt-delivery-time")));
+        assertEquals(1_000_000L, roundTrip(message).getJMSDeliveryTime());
+    }
+
+    @Test
+    void aCorrelationIdentifierOfOctetsThatAreNoTextIsABinary() throws Exception {
+        TassisMessage message = new TassisMessage();
+        message.setJMSCorrelationIDAsBytes(new byte[] {(byte) 0xff, 0, (byte) 0x80});
+
+        assertEquals(Binary.of(255, 0, 128), JmsMessageCodec.toAmqp(message).properties().correlationId());
+        TassisMessage read = roundTrip(message);
+        assertEquals("ID:AMQP_BINARY:FF0080", read.getJMSCorrelationID());
+        assertArrayEquals(new byte[] {(byte) 0xff, 0, (byte) 0x80}, read.getJMSCorrelationIDAsBytes());
+    }
+
+    @Test
+    void aBinaryCorrelationIdentifierOfAForeignClientStaysABinary() throws Exception {
+        // octets that would also read as a text: the type they came with is kept
+        Binary id = Binary.of('a', 'b', 'c');
+        TassisMessage read = JmsMessageCodec.toJms(foreign(
+                new Properties(null, null, null, null, null, id, null, null, null, null, null, null, null), null));
+
+        assertArrayEquals(id.bytes(), read.getJMSCorrelationIDAsBytes());
+        assertEquals(id, JmsMessageCodec.toAmqp(read).properties().correlationId());
+    }
+
+    @Test
+    void aTemporaryReplyToIsReadAsTemporary() throws Exception {
+        TassisMessage message = new TassisMessage();
+        message.setJMSReplyTo(new RemoteTemporaryQueue("any-name"));
+        TemporaryQueue queue = assertInstanceOf(TemporaryQueue.class, roundTrip(message).getJMSReplyTo());
+        assertEquals("any-name", queue.getQueueName());
+        assertThrows(JMSException.class, queue::delete);
+
+        message.setJMSReplyTo(new RemoteTemporaryTopic("other-name"));
+        TemporaryTopic topic = assertInstanceOf(TemporaryTopic.class, roundTrip(message).getJMSReplyTo());
+        assertEquals("other-name", topic.getTopicName());
     }
 
     // ---- §3.5: properties -----------------------------------------------------
