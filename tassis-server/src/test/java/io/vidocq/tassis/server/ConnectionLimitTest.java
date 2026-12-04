@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -48,7 +49,7 @@ class ConnectionLimitTest {
             return ProtocolHeader.SASL.equals(wire.exchange(ProtocolHeader.SASL));
         } catch (SocketTimeoutException silent) {
             throw silent;
-        } catch (IOException | AmqpDecodeException closed) {
+        } catch (IOException | AmqpDecodeException _) {
             return false;
         }
     }
@@ -99,7 +100,7 @@ class ConnectionLimitTest {
                     admitted = served(next);
                 }
                 if (!admitted) {
-                    Thread.sleep(10);
+                    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
                 }
             }
             assertTrue(admitted, "no place was left");
