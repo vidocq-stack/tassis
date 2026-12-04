@@ -50,7 +50,7 @@ import org.junit.jupiter.api.Timeout;
 @Timeout(40)
 class TassisClientAgainstSecuredArtemisTest {
 
-    private static final int PORT = 25_674;
+    private static final int PORT = Ports.free();
     private static final long SOON = 5_000;
 
     private static EmbeddedActiveMQ broker;

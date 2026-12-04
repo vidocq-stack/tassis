@@ -67,7 +67,7 @@ import org.junit.jupiter.api.Test;
 @org.junit.jupiter.api.Timeout(40)
 class TassisClientAgainstArtemisTest {
 
-    private static final int PORT = 25_673;
+    private static final int PORT = Ports.free();
     private static final long SOON = 5_000;
     private static final long BRIEFLY = 300;
 
@@ -295,6 +295,29 @@ class TassisClientAgainstArtemisTest {
             assertTrue(again.getJMSRedelivered());
             transacted.commit();
             assertNull(observer.createConsumer(out).receive(BRIEFLY));
+        }
+    }
+
+    @Test
+    void commitsInARowAndAfterAPauseAreAllMade() throws Exception {
+        // The transaction of a commit is declared with the one before, and not used if old.
+        try (JMSContext transacted = tassis.createContext(JMSContext.SESSION_TRANSACTED);
+                JMSContext observer = tassis.createContext()) {
+            Queue in = transacted.createQueue(name("in"));
+            for (int i = 0; i < 4; i++) {
+                observer.createProducer().send(in, "work " + i);
+            }
+            JMSConsumer consumer = transacted.createConsumer(in);
+            for (int i = 0; i < 4; i++) {
+                if (i == 2) {
+                    Thread.sleep(1_500);
+                }
+                assertEquals("work " + i, consumer.receiveBody(String.class, SOON));
+                transacted.commit();
+            }
+        }
+        try (JMSContext observer = tassis.createContext()) {
+            assertNull(observer.createConsumer(observer.createQueue(name("in"))).receive(BRIEFLY));
         }
     }
 

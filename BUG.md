@@ -468,14 +468,14 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 - **Symptom**: the connection is lost after the broker has read the commit and before the client has its answer: `commit` throws `TransactionRolledBackException` ("the transaction was rolled back: the connection ... is lost") while the broker committed. An application that does the work again sends it twice. Seen with Artemis (one send; two sends and a receipt; a plain broker stop) and with `TassisServer.close()`, in clear and over TLS. Apache Qpid JMS, on the same fault, throws `IllegalStateException` (connection failed) and claims no rollback.
 - **Minimal repro**: `ArtemisCutTest.aCommitOfOneSendThatTookEffectIsNotReportedAsRolledBack`, `ArtemisCutTest.aCommitWhoseDischargeAnswerIsLostIsNotReportedAsRolledBack`. Under load: `ArtemisStopTest` (3 of the 4 commits reported rolled back were there, 5 runs of 5), `TassisServerFaultsTest.whatTheClientsWereToldHoldsAfterTheServerClosed` (1 run of 5).
 - **Cause** (established by reading): `TassisSession.commit` turns every `JMSException` of `BrokerConnection.commit` into `TransactionRolledBackException`; `AmqpBrokerConnection.commit` does not tell a refusal of the broker from an answer that never came.
-- **Status**: open, reproduced; not fixed; its tests are disabled.
+- **Status**: fixed 2026-12-04. A commit that was asked for and not answered throws a plain `JMSException` ("the outcome of the commit is unknown"); `TransactionRolledBackException` is kept for what cannot have been committed. `ClientCommitOutcomeTest` and the interop tests above.
 
 ## T-055 · 2026-12-04 · over the network, a commit of receipts only succeeds though the broker never got it
 
 - **Symptom**: a transacted session receives a message and commits, with nothing to send; the connection is cut before the acknowledgement reaches the broker: `commit` has returned normally, and the message is still in the queue, to be delivered again (§6.2.7). Seen with Artemis, in clear and over TLS. Apache Qpid JMS makes `commit` fail.
 - **Minimal repro**: `ArtemisCutTest.aCommitOfReceiptsThatReturnsHasConsumedThem`.
 - **Cause** (established by reading): with no send, `AmqpBrokerConnection.commit` only queues `accepted` dispositions and returns ("settling needs no transaction"): no transaction, nothing awaited.
-- **Status**: open, reproduced; not fixed; its test is disabled. `acknowledge()` behaves the same way in Tassis and in Qpid JMS, and §6.2.10 allows a redelivery after a failure: not logged.
+- **Status**: fixed 2026-12-04. A commit of receipts is a local transaction, as in Qpid JMS, and returns once the broker answered its discharge: the commit waits for the broker, and a broker without AMQP transactions now refuses such a commit. The transaction of the next commit is declared right behind the discharge, so that a commit waits for one answer, not two; one declared more than a second ago is rolled back and declared anew (BENCH-20261204-05). `ClientCommitOutcomeTest`. `acknowledge()` behaves as before, in Tassis and in Qpid JMS, and §6.2.10 allows a redelivery after a failure.
 
 ## T-056 · 2026-12-04 · on a frozen connection, `receive(1000)` lasts two minutes
 

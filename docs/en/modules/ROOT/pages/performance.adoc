@@ -141,6 +141,8 @@ Messages delivered to a `MessageListener`, a hundred at a time:
 
 How the session acknowledges does not show in the JVM: 500 000, 491 000 and 518 000 for automatic, lazy and transacted. The Tassis client through the network is behind, fetching ahead or not (5 900 and 6 100, entry BENCH-20261012-05): the receiving is not what holds it back. That benchmark sends with the same client, whose sends wait for the broker where those of Qpid JMS do not; that is the likely cause, and it has not been established.
 
+Through the network a commit waits for the broker, receipts alone included. A listener that commits each message receives 2 400 a second with the Tassis client, half of what it receives acknowledging automatically; fetching ahead it receives 4 500 to 4 600, as many as automatically (entry BENCH-20261204-05). Fetch ahead, or commit several messages at a time, where that matters.
+
 == What is still slow
 
 * **Delivery to a listener through the network**, six times under Qpid JMS (see <<_listeners>>). The cause is not established.

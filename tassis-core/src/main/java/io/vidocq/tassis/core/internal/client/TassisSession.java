@@ -22,6 +22,7 @@ package io.vidocq.tassis.core.internal.client;
 import io.vidocq.tassis.core.TassisQueue;
 import io.vidocq.tassis.core.TassisTopic;
 import io.vidocq.tassis.core.internal.broker.BrokerConnection;
+import io.vidocq.tassis.core.internal.broker.CommitOutcomeUnknownException;
 import io.vidocq.tassis.core.internal.message.TassisBytesMessage;
 import io.vidocq.tassis.core.internal.message.TassisMapMessage;
 import io.vidocq.tassis.core.internal.message.TassisMessage;
@@ -402,6 +403,11 @@ public sealed class TassisSession implements QueueSession, TopicSession permits 
             try {
                 // One request: the sends and the acknowledgements are made together, or not at all.
                 link().commit(uncommittedSends, unsettled);
+            } catch (CommitOutcomeUnknownException e) {
+                // Over, one way or the other: what was not committed the broker gives back.
+                uncommittedSends.clear();
+                giveBackUnsettled();
+                throw e;
             } catch (JMSException e) {
                 // Nothing was sent: the whole transaction is rolled back.
                 uncommittedSends.clear();

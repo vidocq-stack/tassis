@@ -175,6 +175,7 @@ try (Session transacted = connection.createSession(Session.SESSION_TRANSACTED)) 
 * `createSession(true, anyMode)` creates a transacted session. `createSession(false, Session.SESSION_TRANSACTED)` and an unknown mode throw `JMSException`.
 * `commit` and `rollback` on a session that is not transacted throw `IllegalStateException`, as does `recover` on a transacted session.
 * A commit sends all the messages of the transaction or none. If one of them cannot be sent, because it names a temporary destination that was deleted since the send, the transaction is rolled back and `commit` throws `TransactionRolledBackException`.
+* Over the network, a commit whose answer never comes, the connection being lost, throws a `JMSException` that is not a `TransactionRolledBackException`: the transaction may or may not have been committed, and doing its work again may send it twice. A commit returns only once the broker has answered it, receipts alone included.
 * Closing a transacted session rolls its transaction back. Closing a client-acknowledged session acknowledges nothing: its unacknowledged messages are given back.
 * `Message.acknowledge()` does nothing in the other modes, and throws `IllegalStateException` once its client-acknowledged session is closed.
 

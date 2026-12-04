@@ -62,6 +62,7 @@ import io.vidocq.tassis.amqp.internal.types.Symbol;
 import io.vidocq.tassis.core.TassisQueue;
 import io.vidocq.tassis.core.TassisTopic;
 import io.vidocq.tassis.core.internal.broker.BrokerConnection;
+import io.vidocq.tassis.core.internal.broker.CommitOutcomeUnknownException;
 import io.vidocq.tassis.core.internal.message.TassisMessage;
 import io.vidocq.tassis.core.internal.selector.Selector;
 import jakarta.jms.IllegalStateException;
@@ -143,6 +144,8 @@ public final class AmqpBrokerConnection implements BrokerConnection {
     private static final int GOODBYE_TIME_OUT = 200;
     /** How long the client waits for the broker to answer its close before it closes the socket. */
     private static final long CLOSE_TIME_OUT = 5_000;
+    // How long a transaction asked for ahead of its commit is still used.
+    private static final long DECLARED_AHEAD_FOR_NANOS = TimeUnit.SECONDS.toNanos(1);
     /** The session window the client grants and assumes: how many transfer frames (§2.5.6). */
     private static final long WINDOW = Integer.MAX_VALUE;
     private static final long HANDLE_MAX = 65_535;
@@ -216,6 +219,10 @@ public final class AmqpBrokerConnection implements BrokerConnection {
         }
     }
 
+    /** A transaction asked for before there is a commit to put in it. */
+    private record Declaration(long deliveryId, Sent answer, long askedAt) {
+    }
+
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition changed = lock.newCondition();
 
@@ -258,6 +265,8 @@ public final class AmqpBrokerConnection implements BrokerConnection {
     private final Map<String, Long> temporaryTopics = new HashMap<>();
     private SenderLink relay;
     private SenderLink coordinator;
+    // The transaction of the next commit, if one was asked for ahead; null otherwise.
+    private Declaration declaredAhead;
     // Whether a commit is attaching the coordinator link: the others wait for it.
     private boolean coordinatorAttaching;
     private long syncsAsked;
@@ -368,6 +377,7 @@ public final class AmqpBrokerConnection implements BrokerConnection {
                 temporaryTopics.clear();
                 subscriptionLinks.clear();
                 coordinator = null;
+                declaredAhead = null;
                 coordinatorAttaching = false;
                 String peer = host + ":" + port;
                 opened.writer = Thread.ofVirtual().name("tassis-amqp-client-writer-" + peer)
@@ -1243,24 +1253,38 @@ public final class AmqpBrokerConnection implements BrokerConnection {
      * @return the outcome the broker gave
      */
     private Object transfer(SenderLink link, byte[] octets, Object state) throws JMSException {
-        await(() -> link.detached || link.credit > 0 && remoteIncomingWindow > 0);
-        if (link.detached) {
-            throw new JMSException("the broker ended the link messages are sent by");
-        }
+        awaitCredit(link);
+        Sent waiting = new Sent();
+        return outcome(link, post(link, octets, state, waiting), waiting);
+    }
+
+    /**
+     * Sends a message by a link that has credit, without waiting. Under the lock.
+     *
+     * @param waiting told what the broker answers, or null if nobody will ask
+     * @return the delivery id, under which {@code sent} holds what is waited for
+     */
+    private long post(SenderLink link, byte[] octets, Object state, Sent waiting) {
         long id = nextDeliveryId;
         nextDeliveryId = SerialNumbers.add(id, 1);
         link.credit--;
         link.deliveryCount = SerialNumbers.add(link.deliveryCount, 1);
         Transfer first = new Transfer(link.handle, id, new Binary(AmqpEncoder.encode(id)), 0L, false, null, null,
                 state, null, null, null);
-        Sent waiting = new Sent();
-        sent.put(id, waiting);
+        if (waiting != null) {
+            sent.put(id, waiting);
+        }
+        for (byte[] frame : Transfers.split(0, first, octets, wire.peerMaxFrameSize)) {
+            nextOutgoingId = SerialNumbers.add(nextOutgoingId, 1);
+            remoteIncomingWindow--;
+            queue(frame);
+        }
+        return id;
+    }
+
+    /** Waits for what the broker says of a message sent. Under the lock. */
+    private Object outcome(SenderLink link, long id, Sent waiting) throws JMSException {
         try {
-            for (byte[] frame : Transfers.split(0, first, octets, wire.peerMaxFrameSize)) {
-                nextOutgoingId = SerialNumbers.add(nextOutgoingId, 1);
-                remoteIncomingWindow--;
-                queue(frame);
-            }
             await(() -> waiting.done || link.detached);
         } finally {
             sent.remove(id);
@@ -1286,20 +1310,11 @@ public final class AmqpBrokerConnection implements BrokerConnection {
     /**
      * Part 4 of AMQP: a transaction is declared, the messages are sent and the deliveries
      * accepted in it, and it is discharged. The broker does all of it at the discharge, or none.
+     * A commit of receipts only is a transaction too: a disposition outside one is answered by
+     * nothing, so nothing would say it arrived.
      */
     @Override
     public void commit(Collection<Outgoing> sends, Collection<? extends Delivery> consumed) throws JMSException {
-        if (sends.isEmpty()) {
-            // Nothing that could fail: settling needs no transaction.
-            lock.lock();
-            try {
-                checkUsable();
-            } finally {
-                lock.unlock();
-            }
-            settle(consumed);
-            return;
-        }
         List<byte[]> messages = new ArrayList<>();
         for (Outgoing outgoing : sends) {
             messages.add(encode(outgoing));
@@ -1309,55 +1324,153 @@ public final class AmqpBrokerConnection implements BrokerConnection {
             checkUsable();
             if (messages.size() == 1 && consumed.isEmpty()) {
                 // One message is all or nothing by itself.
-                check(transfer(relay, messages.get(0), null));
-                return;
+                decide(relay, messages.get(0));
+            } else if (!messages.isEmpty() || !consumed.isEmpty()) {
+                commitInTransaction(messages, consumed);
             }
-            // Attaching waits for the broker, and so lets other commits in: only one of them attaches.
-            await(() -> !coordinatorAttaching);
-            if (coordinator == null) {
-                coordinatorAttaching = true;
-                try {
-                    coordinator = attachSender("tassis-coordinator", new Coordinator(List.of(LOCAL_TRANSACTIONS)));
-                } finally {
-                    coordinatorAttaching = false;
-                    changed.signalAll();
-                }
-            }
-            Object declared = transfer(coordinator, AmqpMessage.ofBody(new AmqpValue(new Declare(null))).encode(), null);
-            if (!(declared instanceof Declared(Binary transaction))) {
-                check(declared);
-                throw new JMSException("the broker did not declare a transaction: " + declared);
-            }
-            JMSException problem = null;
-            try {
-                for (byte[] message : messages) {
-                    check(transfer(relay, message, new TransactionalState(transaction, null)));
-                }
-            } catch (JMSException e) {
-                problem = e;
-            }
-            List<AmqpDelivery> accepted = new ArrayList<>();
-            if (problem == null) {
-                for (Delivery delivery : consumed) {
-                    if (delivery instanceof AmqpDelivery ours && unsettled.get(ours.id) == ours) {
-                        send(new Disposition(true, ours.id, ours.id, true,
-                                new TransactionalState(transaction, new Accepted()), null));
-                        accepted.add(ours);
-                    }
-                }
-            }
-            Object outcome = transfer(coordinator,
-                    AmqpMessage.ofBody(new AmqpValue(new Discharge(transaction, problem != null))).encode(), null);
-            // Committed or rolled back, the broker has taken them back: they are no longer the client's.
-            for (AmqpDelivery delivery : accepted) {
-                forget(delivery);
-            }
-            if (problem != null) {
-                throw problem;
-            }
-            check(outcome);
         } finally {
             lock.unlock();
+        }
+    }
+
+    /** Under the lock. */
+    private void commitInTransaction(List<byte[]> messages, Collection<? extends Delivery> consumed)
+            throws JMSException {
+        // Attaching waits for the broker, and so lets other commits in: only one of them attaches.
+        await(() -> !coordinatorAttaching);
+        if (coordinator == null) {
+            coordinatorAttaching = true;
+            try {
+                coordinator = attachSender("tassis-coordinator", new Coordinator(List.of(LOCAL_TRANSACTIONS)));
+            } finally {
+                coordinatorAttaching = false;
+                changed.signalAll();
+            }
+        }
+        Binary transaction = takeDeclaredAhead();
+        if (transaction == null) {
+            transaction = declare();
+        }
+        JMSException problem = null;
+        try {
+            for (byte[] message : messages) {
+                check(transfer(relay, message, new TransactionalState(transaction, null)));
+            }
+        } catch (JMSException e) {
+            problem = e;
+        }
+        List<AmqpDelivery> accepted = new ArrayList<>();
+        if (problem == null) {
+            for (Delivery delivery : consumed) {
+                if (delivery instanceof AmqpDelivery ours && unsettled.get(ours.id) == ours) {
+                    send(new Disposition(true, ours.id, ours.id, true,
+                            new TransactionalState(transaction, new Accepted()), null));
+                    accepted.add(ours);
+                }
+            }
+        }
+        byte[] discharge = AmqpMessage.ofBody(new AmqpValue(new Discharge(transaction, problem != null))).encode();
+        try {
+            if (problem == null) {
+                decide(coordinator, discharge);
+            } else {
+                // Never asked to commit: rolled back, whatever becomes of this discharge.
+                transfer(coordinator, discharge, null);
+                throw problem;
+            }
+        } finally {
+            // Committed, rolled back or unknown, they are no longer the client's to settle.
+            accepted.forEach(this::forget);
+        }
+    }
+
+    /**
+     * Sends what makes a commit happen, and tells apart a broker that refuses it from an
+     * answer that never came. Under the lock.
+     *
+     * @throws CommitOutcomeUnknownException if it was sent and the broker did not answer
+     */
+    private void decide(SenderLink link, byte[] octets) throws JMSException {
+        // What fails here fails before anything is sent.
+        awaitCredit(link);
+        Object outcome;
+        try {
+            Sent waiting = new Sent();
+            long id = post(link, octets, null, waiting);
+            if (link == coordinator) {
+                declareAhead();
+            }
+            outcome = outcome(link, id, waiting);
+        } catch (JMSException e) {
+            throw new CommitOutcomeUnknownException(e);
+        }
+        check(outcome);
+    }
+
+    /** Asks for a transaction and waits for it. Under the lock. */
+    private Binary declare() throws JMSException {
+        Object answer = transfer(coordinator, declaration(), null);
+        if (answer instanceof Declared(Binary transaction)) {
+            return transaction;
+        }
+        check(answer);
+        throw new JMSException("the broker did not declare a transaction: " + answer);
+    }
+
+    private static byte[] declaration() {
+        return AmqpMessage.ofBody(new AmqpValue(new Declare(null))).encode();
+    }
+
+    /**
+     * Asks for the transaction of the next commit, right behind the discharge of this one: the
+     * broker answers both in a row, and the next commit has one answer to wait for instead of
+     * two. A transaction never used is rolled back by the broker with the link (§4.3). Under
+     * the lock.
+     */
+    private void declareAhead() {
+        if (declaredAhead == null && !coordinator.detached && coordinator.credit > 0) {
+            Sent answer = new Sent();
+            declaredAhead = new Declaration(post(coordinator, declaration(), null, answer), answer, System.nanoTime());
+        }
+    }
+
+    /**
+     * The transaction asked for ahead, if there is one that can be used. One asked for long
+     * ago is rolled back instead: a broker may have forgotten it, and the commit would fail
+     * for nothing. Under the lock.
+     *
+     * @return null if a transaction has to be asked for
+     */
+    private Binary takeDeclaredAhead() throws JMSException {
+        Declaration mine = declaredAhead;
+        if (mine == null) {
+            return null;
+        }
+        declaredAhead = null;
+        SenderLink link = coordinator;
+        try {
+            await(() -> mine.answer().done || link.detached);
+        } finally {
+            sent.remove(mine.deliveryId());
+        }
+        if (!(mine.answer().state instanceof Declared(Binary transaction))) {
+            return null;
+        }
+        if (System.nanoTime() - mine.askedAt() < DECLARED_AHEAD_FOR_NANOS) {
+            return transaction;
+        }
+        if (!link.detached && link.credit > 0) {
+            post(link, AmqpMessage.ofBody(new AmqpValue(new Discharge(transaction, true))).encode(), null, null);
+        }
+        return null;
+    }
+
+    /** Waits until something may be sent by a link. Under the lock. */
+    private void awaitCredit(SenderLink link) throws JMSException {
+        checkUsable();
+        await(() -> link.detached || link.credit > 0 && remoteIncomingWindow > 0);
+        if (link.detached) {
+            throw new JMSException("the broker ended the link messages are sent by");
         }
     }
 

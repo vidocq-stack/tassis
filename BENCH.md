@@ -23,6 +23,214 @@ which question it answers, and `Rig` who is behind the name of a provider.
 
 ---
 
+## BENCH-20261204-05 — a commit of receipts with its transaction declared ahead (T-055)
+
+- **Date**: 2026-12-04
+- **Commit**: `2a954b9` (before) and the fix of T-054 and T-055 with the declare sent behind
+  the discharge, on top of it (after)
+- **Machine, JVM**: as BENCH-20261204-03.
+- **Exact command**, one jar for each, alternately, twice, no other build running at the start
+  or the end of a run:
+  ```bash
+  ./mvnw -ntp -B -q -Pbench -pl tassis-bench -am clean verify -DskipTests   # Maven 3.9.16
+  java -jar <jar>.jar ListenerBench -p provider=tassis-amqp,tassis-ahead -p mode=auto,transacted -prof gc
+  ```
+- **Results**, before, first run:
+  ```
+  Benchmark                                     (mode)    (provider)   Mode  Cnt      Score     Error   Units
+  ListenerBench.deliver                           auto   tassis-amqp  thrpt   10   4783.683 ± 136.646   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm        auto   tassis-amqp  thrpt   10  28225.639 ± 671.931    B/op
+  ListenerBench.deliver                           auto  tassis-ahead  thrpt   10   4606.055 ± 157.948   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm        auto  tassis-ahead  thrpt   10  26519.684 ± 670.283    B/op
+  ListenerBench.deliver                     transacted   tassis-amqp  thrpt   10   4678.623 ± 176.583   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm  transacted   tassis-amqp  thrpt   10  28228.317 ± 659.861    B/op
+  ListenerBench.deliver                     transacted  tassis-ahead  thrpt   10   4517.604 ± 105.906   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm  transacted  tassis-ahead  thrpt   10  26103.285 ±  21.701    B/op
+  ```
+- **Results**, after, first run:
+  ```
+  Benchmark                                     (mode)    (provider)   Mode  Cnt      Score      Error   Units
+  ListenerBench.deliver                           auto   tassis-amqp  thrpt   10   4793.883 ±  100.525   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm        auto   tassis-amqp  thrpt   10  28193.871 ±  721.156    B/op
+  ListenerBench.deliver                           auto  tassis-ahead  thrpt   10   4525.641 ±  126.053   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm        auto  tassis-ahead  thrpt   10  26122.969 ±   10.335    B/op
+  ListenerBench.deliver                     transacted   tassis-amqp  thrpt   10   2363.134 ±  149.129   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm  transacted   tassis-amqp  thrpt   10  40978.608 ± 1109.781    B/op
+  ListenerBench.deliver                     transacted  tassis-ahead  thrpt   10   4617.193 ±  107.910   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm  transacted  tassis-ahead  thrpt   10  38107.765 ±  308.661    B/op
+  ```
+- **Results**, before, second run:
+  ```
+  Benchmark                                     (mode)    (provider)   Mode  Cnt      Score     Error   Units
+  ListenerBench.deliver                           auto   tassis-amqp  thrpt   10   4834.807 ±  99.517   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm        auto   tassis-amqp  thrpt   10  27740.666 ±  78.186    B/op
+  ListenerBench.deliver                           auto  tassis-ahead  thrpt   10   4610.306 ± 161.768   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm        auto  tassis-ahead  thrpt   10  26131.185 ±  52.585    B/op
+  ListenerBench.deliver                     transacted   tassis-amqp  thrpt   10   4700.899 ± 152.187   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm  transacted   tassis-amqp  thrpt   10  28251.322 ± 786.341    B/op
+  ListenerBench.deliver                     transacted  tassis-ahead  thrpt   10   4535.836 ± 120.329   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm  transacted  tassis-ahead  thrpt   10  26894.171 ±  12.502    B/op
+  ```
+- **Results**, after, second run:
+  ```
+  Benchmark                                     (mode)    (provider)   Mode  Cnt      Score      Error   Units
+  ListenerBench.deliver                           auto   tassis-amqp  thrpt   10   4797.841 ±  132.122   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm        auto   tassis-amqp  thrpt   10  28569.828 ±  123.109    B/op
+  ListenerBench.deliver                           auto  tassis-ahead  thrpt   10   4603.835 ±  139.091   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm        auto  tassis-ahead  thrpt   10  26516.721 ±  598.969    B/op
+  ListenerBench.deliver                     transacted   tassis-amqp  thrpt   10   2416.010 ±   54.225   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm  transacted   tassis-amqp  thrpt   10  40961.568 ± 1086.849    B/op
+  ListenerBench.deliver                     transacted  tassis-ahead  thrpt   10   4547.495 ±  168.701   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm  transacted  tassis-ahead  thrpt   10  39389.022 ±  325.390    B/op
+  ```
+- **Comparison**, messages a second, mode `transacted`, first and second run; the first fix is
+  that of BENCH-20261204-03.
+
+  | Client | before T-055 | first fix | declared ahead |
+  |---|---|---|---|
+  | Tassis | 4 679 / 4 701 | 1 305 / 1 511 | 2 363 / 2 416 |
+  | Tassis, fetching ahead | 4 518 / 4 536 | 2 399 / 2 489 | 4 617 / 4 547 |
+
+- **Reading**: fetching ahead, nothing is lost: the sender limits the rate again. Without, the
+  client receives half as many: a commit waits for the broker, and then for the next message.
+  `auto` is within the errors in every run.
+- **Allocation**: a transacted message allocates 41 kB instead of 28 kB (38 to 39 kB instead
+  of 26 to 27 kB fetching ahead).
+
+---
+
+## BENCH-20261204-04 — where a commit of receipts spends its time, and two prototypes (T-055)
+
+- **Date**: 2026-12-04
+- **Commit**: the fix of T-054 and T-055 on top of `2a954b9`, with throwaway changes that are
+  **not committed**: timers around the steps of `commitInTransaction`, in all three jars.
+- **Machine, JVM**: as BENCH-20261204-03.
+- **Jars**: `after` is the fix; `ahead` sends the declare of the next transaction once the
+  discharge is answered; `piped` sends it right behind the discharge, before the answer.
+- **Exact command**:
+  ```bash
+  java -jar <jar>.jar ListenerBench -p provider=tassis-amqp,tassis-ahead -p mode=transacted
+  ```
+  The timers alone were read first with the `after` code and `-f 1`.
+- **Time of the steps**, microseconds a commit, `after` code, `-f 1`:
+  ```
+  provider=tassis-amqp   commits=31200 declare=212us dispositions=12us discharge=203us
+  provider=tassis-ahead  commits=50100 declare=203us dispositions=13us discharge=195us
+  ```
+- **Results**, messages a second (`thrpt`, 10 measures), first and second run:
+
+  | Jar | tassis-amqp | tassis-ahead |
+  |---|---|---|
+  | `after`, with `ahead` | 1561 ± 36 / 1549 ± 38 | 2485 ± 61 / 2472 ± 61 |
+  | `ahead` | 2240 ± 191 / 2255 ± 50 | 2513 ± 42 / 2404 ± 153 |
+  | `after`, with `piped` | 1563 ± 42 | 2503 ± 71 |
+  | `piped` | 2315 ± 66 / 2317 ± 67 | 4478 ± 43 / 4391 ± 215 |
+
+- **Reading**: a commit waited for two answers of about 200 us each. `piped` waits for one.
+  Fetching ahead it is back to the figures from before the fix (BENCH-20261204-03: 3 967 and
+  4 503), where the sender limits the rate. Not fetching ahead it stays about half of them.
+
+---
+
+## BENCH-20261204-03 — what a commit of receipts costs through the network (T-055)
+
+- **Date**: 2026-12-04
+- **Commit**: `2a954b9` (before) and the fix of T-054 and T-055 on top of it (after)
+- **JVM**: Temurin 25+36-LTS, default flags
+- **Hardware**: AMD Ryzen 7 5800X (8 cores, 16 threads), 16 GB given to WSL2
+- **OS**: Ubuntu 20.04.6 LTS under WSL2, Linux 5.15.167.4
+- **Why**: since the fix, a commit that holds receipts only is a local transaction of AMQP,
+  declared and discharged, and waits for the broker; before, it sent dispositions and returned.
+- **Exact command**, one jar for each commit, run alone, before and after alternately, twice:
+  ```bash
+  ./mvnw -ntp -B -Pbench -pl tassis-bench -am clean verify -DskipTests   # Maven 3.9.16
+  java -jar benchmarks.jar ListenerBench -p provider=tassis-amqp,tassis-ahead,qpid-tassis \
+      -p mode=auto,transacted -prof gc
+  ```
+- **Results**, before, first run:
+  ```
+  Benchmark                                     (mode)    (provider)   Mode  Cnt      Score      Error   Units
+  ListenerBench.deliver                           auto   tassis-amqp  thrpt   10   4734.858 ±  159.617   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm        auto   tassis-amqp  thrpt   10  28220.603 ±  686.557    B/op
+  ListenerBench.deliver                           auto  tassis-ahead  thrpt   10   4647.427 ±  128.243   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm        auto  tassis-ahead  thrpt   10  26090.869 ±   77.401    B/op
+  ListenerBench.deliver                           auto   qpid-tassis  thrpt   10  26993.710 ± 3611.606   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm        auto   qpid-tassis  thrpt   10  17756.756 ±  270.456    B/op
+  ListenerBench.deliver                     transacted   tassis-amqp  thrpt   10   4529.365 ±  255.493   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm  transacted   tassis-amqp  thrpt   10  28250.519 ±  709.191    B/op
+  ListenerBench.deliver                     transacted  tassis-ahead  thrpt   10   3966.726 ±  830.972   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm  transacted  tassis-ahead  thrpt   10  26924.480 ±   23.275    B/op
+  ListenerBench.deliver                     transacted   qpid-tassis  thrpt   10   3566.471 ±  192.477   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm  transacted   qpid-tassis  thrpt   10  25636.380 ±  124.366    B/op
+  ```
+- **Results**, after, first run:
+  ```
+  Benchmark                                     (mode)    (provider)   Mode  Cnt      Score      Error   Units
+  ListenerBench.deliver                           auto   tassis-amqp  thrpt   10   4776.522 ±  130.325   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm        auto   tassis-amqp  thrpt   10  27765.728 ±   39.020    B/op
+  ListenerBench.deliver                           auto  tassis-ahead  thrpt   10   4227.659 ±  560.939   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm        auto  tassis-ahead  thrpt   10  26171.931 ±   53.369    B/op
+  ListenerBench.deliver                           auto   qpid-tassis  thrpt   10  24799.189 ± 3671.895   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm        auto   qpid-tassis  thrpt   10  17549.334 ±   24.999    B/op
+  ListenerBench.deliver                     transacted   tassis-amqp  thrpt   10   1304.925 ±  139.838   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm  transacted   tassis-amqp  thrpt   10  43033.492 ±   75.284    B/op
+  ListenerBench.deliver                     transacted  tassis-ahead  thrpt   10   2399.003 ±  273.339   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm  transacted  tassis-ahead  thrpt   10  39981.478 ± 1154.421    B/op
+  ListenerBench.deliver                     transacted   qpid-tassis  thrpt   10   3657.951 ±  165.357   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm  transacted   qpid-tassis  thrpt   10  25513.435 ±  175.880    B/op
+  ```
+- **Results**, before, second run:
+  ```
+  Benchmark                                     (mode)    (provider)   Mode  Cnt      Score      Error   Units
+  ListenerBench.deliver                           auto   tassis-amqp  thrpt   10   4649.895 ±   99.310   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm        auto   tassis-amqp  thrpt   10  28202.713 ±  660.499    B/op
+  ListenerBench.deliver                           auto  tassis-ahead  thrpt   10   4454.590 ±  161.407   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm        auto  tassis-ahead  thrpt   10  26095.389 ±  109.137    B/op
+  ListenerBench.deliver                           auto   qpid-tassis  thrpt   10  27504.963 ± 1674.074   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm        auto   qpid-tassis  thrpt   10  17734.452 ±  296.461    B/op
+  ListenerBench.deliver                     transacted   tassis-amqp  thrpt   10   4621.683 ±  273.552   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm  transacted   tassis-amqp  thrpt   10  27694.455 ±   77.419    B/op
+  ListenerBench.deliver                     transacted  tassis-ahead  thrpt   10   4502.874 ±   97.320   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm  transacted  tassis-ahead  thrpt   10  26917.198 ±   39.460    B/op
+  ListenerBench.deliver                     transacted   qpid-tassis  thrpt   10   3660.755 ±  140.040   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm  transacted   qpid-tassis  thrpt   10  25583.643 ±   78.614    B/op
+  ```
+- **Results**, after, second run:
+  ```
+  Benchmark                                     (mode)    (provider)   Mode  Cnt      Score      Error   Units
+  ListenerBench.deliver                           auto   tassis-amqp  thrpt   10   4705.422 ±  138.650   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm        auto   tassis-amqp  thrpt   10  28138.726 ±  708.751    B/op
+  ListenerBench.deliver                           auto  tassis-ahead  thrpt   10   4509.277 ±  128.574   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm        auto  tassis-ahead  thrpt   10  26537.974 ±  633.566    B/op
+  ListenerBench.deliver                           auto   qpid-tassis  thrpt   10  24932.270 ± 3839.387   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm        auto   qpid-tassis  thrpt   10  17700.290 ±  280.385    B/op
+  ListenerBench.deliver                     transacted   tassis-amqp  thrpt   10   1510.592 ±   75.682   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm  transacted   tassis-amqp  thrpt   10  43003.695 ±   34.258    B/op
+  ListenerBench.deliver                     transacted  tassis-ahead  thrpt   10   2489.051 ±   39.862   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm  transacted  tassis-ahead  thrpt   10  40057.305 ± 1036.922    B/op
+  ListenerBench.deliver                     transacted   qpid-tassis  thrpt   10   3555.285 ±  114.655   ops/s
+  ListenerBench.deliver:gc.alloc.rate.norm  transacted   qpid-tassis  thrpt   10  25599.703 ±   59.548    B/op
+  ```
+- **Comparison**, messages a second, first and second run. The fix does not touch the
+  server, so `auto` and `qpid-tassis` are the controls.
+
+  | Client | mode | before | after | |
+  |---|---|---|---|---|
+  | Tassis | transacted | 4 529 / 4 622 | 1 305 / 1 511 | 3 to 3.5 times slower |
+  | Tassis, fetching ahead | transacted | 3 967 / 4 503 | 2 399 / 2 489 | 40 to 45 % slower |
+  | Tassis | auto | 4 735 / 4 650 | 4 777 / 4 705 | within the errors |
+  | Tassis, fetching ahead | auto | 4 647 / 4 455 | 4 228 / 4 509 | within the errors |
+  | Qpid JMS | transacted | 3 566 / 3 661 | 3 658 / 3 555 | within the errors |
+  | Qpid JMS | auto | 26 994 / 27 505 | 24 799 / 24 932 | within the errors of each run |
+
+- **Allocation**: a transacted message allocates 43 kB instead of 28 kB (40 kB instead of
+  27 kB fetching ahead).
+- **After the fix the Tassis client commits more slowly than Qpid JMS** (1 300 to 1 500
+  against 3 600), both in a transaction. Likely cause, not established: Tassis waits for the
+  transaction to be declared and then for it to be discharged, inside each `commit()`.
+
+---
+
 ## BENCH-20261204-02 — the pool asks the network nothing again (T-050)
 
 - **Date**: 2026-12-04

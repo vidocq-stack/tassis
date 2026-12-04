@@ -54,7 +54,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 @Timeout(90)
 class ArtemisFlowTest {
 
-    private static final int PORT = 25_684;
+    private static final int PORT = Ports.free();
     private static final long SOON = 10_000;
     private static final int COUNT = 30;
 

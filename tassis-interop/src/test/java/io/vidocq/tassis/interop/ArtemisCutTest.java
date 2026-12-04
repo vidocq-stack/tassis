@@ -36,7 +36,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.UUID;
 import org.apache.qpid.jms.JmsConnectionFactory;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -52,8 +51,8 @@ import org.junit.jupiter.params.provider.EnumSource;
 @Timeout(40)
 class ArtemisCutTest {
 
-    private static final int PORT = 25_680;
-    private static final int TLS_PORT = 25_681;
+    private static final int PORT = Ports.free();
+    private static final int TLS_PORT = Ports.free();
     private static final long SOON = 5_000;
     /** The descriptor of {@code discharge} (part 4, §4.5.2), as both clients write it. */
     private static final byte[] DISCHARGE = {0x00, 0x53, 0x32};
@@ -151,8 +150,7 @@ class ArtemisCutTest {
 
     // ---- commit (§6.2.7) ----------------------------------------------------------------
 
-    /** A commit of one send, which the Tassis client makes without a transaction. */
-    @Disabled("BUG.md T-054")
+    /** A commit of one send, which the Tassis client makes without a transaction (BUG.md T-054). */
     @ParameterizedTest
     @EnumSource(Client.class)
     void aCommitOfOneSendThatTookEffectIsNotReportedAsRolledBack(Client client) throws Exception {
@@ -175,7 +173,6 @@ class ArtemisCutTest {
         }
     }
 
-    @Disabled("BUG.md T-054")
     @ParameterizedTest
     @EnumSource(value = Client.class, names = {"TASSIS", "QPID"})
     void aCommitWhoseDischargeAnswerIsLostIsNotReportedAsRolledBack(Client client) throws Exception {
@@ -229,8 +226,7 @@ class ArtemisCutTest {
         return Attempt.to(context::commit);
     }
 
-    /** A commit of receipts only: what it asks never reaches the broker. */
-    @Disabled("BUG.md T-055")
+    /** A commit of receipts only: what it asks never reaches the broker (BUG.md T-055). */
     @ParameterizedTest
     @EnumSource(Client.class)
     void aCommitOfReceiptsThatReturnsHasConsumedThem(Client client) throws Exception {

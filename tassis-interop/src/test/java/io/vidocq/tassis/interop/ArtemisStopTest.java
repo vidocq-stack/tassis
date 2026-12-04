@@ -47,7 +47,7 @@ import org.junit.jupiter.api.io.TempDir;
 @Timeout(120)
 class ArtemisStopTest {
 
-    private static final int PORT = 25_685;
+    private static final int PORT = Ports.free();
 
     @TempDir
     Path data;
@@ -142,6 +142,6 @@ class ArtemisStopTest {
 
         assertEquals(Set.of(), lost);
         assertEquals(Set.of(), halves);
-        // Not asserted: BUG.md T-054, which ArtemisCutTest reproduces every time.
+        assertEquals(List.of(), lied, "§6.2.7: reported as rolled back, and there");
     }
 }

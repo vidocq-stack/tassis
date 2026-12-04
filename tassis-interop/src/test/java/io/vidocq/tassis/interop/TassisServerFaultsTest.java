@@ -290,6 +290,6 @@ class TassisServerFaultsTest {
                 + lost.size() + ", half commits " + halves.size());
         assertEquals(List.of(), lost);
         assertEquals(List.of(), halves);
-        // Not asserted: BUG.md T-054, which ArtemisCutTest reproduces every time.
+        assertEquals(List.of(), lied, "§6.2.7: reported as rolled back, and there");
     }
 }

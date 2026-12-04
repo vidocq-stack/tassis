@@ -69,7 +69,7 @@ import org.junit.jupiter.api.Test;
  */
 class ArtemisHandshakeInteropTest {
 
-    private static final int PORT = 25_672;
+    private static final int PORT = Ports.free();
     private static final long MAX_FRAME_SIZE = 65_536;
 
     private static EmbeddedActiveMQ broker;

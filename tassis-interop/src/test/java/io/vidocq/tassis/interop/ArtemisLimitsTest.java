@@ -65,13 +65,18 @@ import org.junit.jupiter.params.provider.ValueSource;
 @Timeout(60)
 class ArtemisLimitsTest {
 
-    private static final int PORT = 25_686;
-    private static final int SMALL_FRAMES = 25_687;
-    private static final int SMALLEST_FRAMES = 25_688;
+    private static final int PORT = Ports.free();
+    private static final int SMALL_FRAMES = Ports.free();
+    private static final int SMALLEST_FRAMES = Ports.free();
     private static final long SOON = 10_000;
 
     enum Client {
         TASSIS, QPID
+    }
+
+    /** The acceptor connected to, by the size of the frames it takes. */
+    enum Frames {
+        PLAIN, SMALL, SMALLEST
     }
 
     private static ArtemisBroker broker;
@@ -114,8 +119,13 @@ class ArtemisLimitsTest {
 
     /** Part 2, §2.7.1 and §2.6.14: a message larger than a frame takes several transfers. */
     @ParameterizedTest
-    @CsvSource({"25686, 262144", "25686, 16777216", "25687, 4096", "25687, 262144", "25688, 512", "25688, 4096"})
-    void bodiesAroundABoundaryComeBackAsSent(int port, int boundary) throws Exception {
+    @CsvSource({"PLAIN, 262144", "PLAIN, 16777216", "SMALL, 4096", "SMALL, 262144", "SMALLEST, 512", "SMALLEST, 4096"})
+    void bodiesAroundABoundaryComeBackAsSent(Frames frames, int boundary) throws Exception {
+        int port = switch (frames) {
+            case PLAIN -> PORT;
+            case SMALL -> SMALL_FRAMES;
+            case SMALLEST -> SMALLEST_FRAMES;
+        };
         try (Connection connection = factory(Client.TASSIS, port).createConnection()) {
             Session session = connection.createSession();
             jakarta.jms.Queue queue = session.createQueue("size-" + UUID.randomUUID());

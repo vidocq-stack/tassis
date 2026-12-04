@@ -197,7 +197,11 @@ public interface BrokerConnection {
 
     /**
      * Commits a transaction: sends the messages and settles the deliveries, all of it or, if one
-     * of the messages cannot be sent, none of it (§6.2.7).
+     * of the messages cannot be sent, none of it (§6.2.7). Returns only once the broker has
+     * done it.
+     *
+     * @throws CommitOutcomeUnknownException if the broker may have committed and did not say
+     * @throws JMSException if nothing was committed
      */
     void commit(Collection<Outgoing> sends, Collection<? extends Delivery> consumed) throws JMSException;
 

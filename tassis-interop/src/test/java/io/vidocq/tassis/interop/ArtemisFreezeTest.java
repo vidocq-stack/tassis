@@ -55,8 +55,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 @Timeout(400)
 class ArtemisFreezeTest {
 
-    private static final int PORT = 25_682;
-    private static final int TLS_PORT = 25_683;
+    private static final int PORT = Ports.free();
+    private static final int TLS_PORT = Ports.free();
     /** Twice the idle time-out of the client, and some. */
     private static final long GIVEN_UP = 150_000;
 
