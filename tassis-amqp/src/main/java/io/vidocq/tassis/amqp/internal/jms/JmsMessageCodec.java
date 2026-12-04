@@ -329,7 +329,7 @@ public final class JmsMessageCodec {
 
     /** Reads the properties section, and returns the creation time it says, or 0. */
     private static long readProperties(TassisMessage message, Properties properties, Map<Object, Object> annotations)
-            throws JMSException, AmqpDecodeException {
+            throws JMSException {
         if (properties.messageId() != null) {
             message.setJMSMessageID(toIdString(properties.messageId()));
         }
@@ -361,7 +361,7 @@ public final class JmsMessageCodec {
     private static long deliveryTime(Object annotation, long timestamp) {
         return switch (annotation) {
             case Number number -> number.longValue();
-            case Timestamp time -> time.millis();
+            case Timestamp(var millis) -> millis;
             // Said only when there is a delay: without one it is the time of the send (§3.4.13).
             case null, default -> timestamp;
         };
