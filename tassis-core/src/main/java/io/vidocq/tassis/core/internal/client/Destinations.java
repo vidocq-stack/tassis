@@ -71,8 +71,8 @@ final class Destinations {
                 yield new Address(temporary.getTopicName(), true, true, temporary.owner());
             }
             // Whether it still exists is for the broker to say when it is used.
-            case RemoteTemporaryQueue remote -> new Address(remote.name(), false, true, null);
-            case RemoteTemporaryTopic remote -> new Address(remote.name(), true, true, null);
+            case RemoteTemporaryQueue(var name) -> new Address(name, false, true, null);
+            case RemoteTemporaryTopic(var name) -> new Address(name, true, true, null);
             default -> throw new InvalidDestinationException(
                     destination.getClass().getName() + " is not a Tassis destination");
         };

@@ -38,6 +38,7 @@ import jakarta.jms.Connection;
 import jakarta.jms.JMSException;
 import jakarta.jms.Message;
 import jakarta.jms.MessageConsumer;
+import jakarta.jms.MessageProducer;
 import jakarta.jms.Queue;
 import jakarta.jms.Session;
 import jakarta.jms.TemporaryQueue;
@@ -314,8 +315,9 @@ class NetworkEdgeSemanticsTest {
             consumer.close();
             replies.delete();
 
-            assertThrows(JMSException.class,
-                    () -> answering.createProducer(replyTo).send(answering.createMessage()));
+            MessageProducer producer = answering.createProducer(null);
+            Message late = answering.createMessage();
+            assertThrows(JMSException.class, () -> producer.send(replyTo, late));
         }
     }
 
@@ -330,7 +332,8 @@ class NetworkEdgeSemanticsTest {
 
             Topic replyTo = assertInstanceOf(TemporaryTopic.class, received.getJMSReplyTo());
             assertEquals(replies.getTopicName(), replyTo.getTopicName());
-            assertThrows(JMSException.class, () -> replier.createSession().createConsumer(replyTo));
+            Session consuming = replier.createSession();
+            assertThrows(JMSException.class, () -> consuming.createConsumer(replyTo));
         }
     }
 

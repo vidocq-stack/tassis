@@ -221,7 +221,7 @@ public final class JmsMessageCodec {
      * of a text of the application travels as that string, which both forms then read as in the
      * JVM and which a selector can match.
      */
-    private static Object correlationOf(TassisMessage message) throws JMSException {
+    private static Object correlationOf(TassisMessage message) {
         String text = message.getJMSCorrelationID();
         if (message.hasCorrelationIdBytes()) {
             byte[] octets = message.getJMSCorrelationIDAsBytes();
@@ -301,6 +301,20 @@ public final class JmsMessageCodec {
         TassisMessage message = body(typeOf(annotations.get(MSG_TYPE), amqp.body(), contentType), amqp.body());
 
         Header header = amqp.header();
+        readHeader(message, header);
+        long timestamp = properties == null ? 0 : readProperties(message, properties, annotations);
+        if (message.getJMSExpiration() == 0 && header != null && header.ttl() != null && header.ttl() > 0) {
+            // A time to live alone: counted from when the message was created, or else from now.
+            message.setJMSExpiration((timestamp != 0 ? timestamp : System.currentTimeMillis()) + header.ttl());
+        }
+        message.setJMSDeliveryTime(deliveryTime(annotations.get(DELIVERY_TIME), timestamp));
+        if (amqp.applicationProperties() != null) {
+            readApplicationProperties(message, amqp.applicationProperties());
+        }
+        return message;
+    }
+
+    private static void readHeader(TassisMessage message, Header header) throws JMSException {
         // The defaults of AMQP: not durable, priority 4 (part 3, §3.2.1).
         boolean durable = header != null && Boolean.TRUE.equals(header.durable());
         message.setJMSDeliveryMode(durable ? DeliveryMode.PERSISTENT : DeliveryMode.NON_PERSISTENT);
@@ -311,62 +325,61 @@ public final class JmsMessageCodec {
             message.setJMSRedelivered(redeliveries > 0);
             message.setIntProperty(DELIVERY_COUNT, (int) Math.min(redeliveries + 1, Integer.MAX_VALUE));
         }
+    }
 
+    /** Reads the properties section, and returns the creation time it says, or 0. */
+    private static long readProperties(TassisMessage message, Properties properties, Map<Object, Object> annotations)
+            throws JMSException, AmqpDecodeException {
+        if (properties.messageId() != null) {
+            message.setJMSMessageID(toIdString(properties.messageId()));
+        }
+        if (properties.correlationId() instanceof Binary binary) {
+            message.setCorrelationID(toIdString(binary), binary.bytes());
+        } else if (properties.correlationId() != null) {
+            message.setJMSCorrelationID(toCorrelationString(properties.correlationId()));
+        }
         long timestamp = 0;
-        if (properties != null) {
-            if (properties.messageId() != null) {
-                message.setJMSMessageID(toIdString(properties.messageId()));
-            }
-            if (properties.correlationId() instanceof Binary binary) {
-                message.setCorrelationID(toIdString(binary), binary.bytes());
-            } else if (properties.correlationId() != null) {
-                message.setJMSCorrelationID(toCorrelationString(properties.correlationId()));
-            }
-            if (properties.creationTime() != null) {
-                timestamp = properties.creationTime().millis();
-                message.setJMSTimestamp(timestamp);
-            }
-            if (properties.absoluteExpiryTime() != null) {
-                message.setJMSExpiration(properties.absoluteExpiryTime().millis());
-            }
-            message.setJMSType(properties.subject());
-            message.setJMSDestination(destination(properties.to(), annotations.get(DESTINATION_TYPE)));
-            message.setJMSReplyTo(replyTo(properties.replyTo(), annotations.get(REPLY_TO_TYPE)));
-            if (properties.groupId() != null) {
-                message.setStringProperty(GROUP_ID, properties.groupId());
-            }
-            if (properties.groupSequence() != null) {
-                message.setIntProperty(GROUP_SEQUENCE, (int) (long) properties.groupSequence());
-            }
+        if (properties.creationTime() != null) {
+            timestamp = properties.creationTime().millis();
+            message.setJMSTimestamp(timestamp);
         }
-        if (message.getJMSExpiration() == 0 && header != null && header.ttl() != null && header.ttl() > 0) {
-            // A time to live alone: counted from when the message was created, or else from now.
-            message.setJMSExpiration((timestamp != 0 ? timestamp : System.currentTimeMillis()) + header.ttl());
+        if (properties.absoluteExpiryTime() != null) {
+            message.setJMSExpiration(properties.absoluteExpiryTime().millis());
         }
-        if (annotations.get(DELIVERY_TIME) instanceof Number deliveryTime) {
-            message.setJMSDeliveryTime(deliveryTime.longValue());
-        } else if (annotations.get(DELIVERY_TIME) instanceof Timestamp deliveryTime) {
-            message.setJMSDeliveryTime(deliveryTime.millis());
-        } else {
-            // Said only when there is a delay: without one it is the time of the send (§3.4.13).
-            message.setJMSDeliveryTime(timestamp);
+        message.setJMSType(properties.subject());
+        message.setJMSDestination(destination(properties.to(), annotations.get(DESTINATION_TYPE)));
+        message.setJMSReplyTo(replyTo(properties.replyTo(), annotations.get(REPLY_TO_TYPE)));
+        if (properties.groupId() != null) {
+            message.setStringProperty(GROUP_ID, properties.groupId());
         }
+        if (properties.groupSequence() != null) {
+            message.setIntProperty(GROUP_SEQUENCE, (int) (long) properties.groupSequence());
+        }
+        return timestamp;
+    }
 
-        if (amqp.applicationProperties() != null) {
-            for (Map.Entry<Object, Object> property : amqp.applicationProperties().value().entrySet()) {
-                Object value = toJmsValue(property.getValue());
-                if (!(property.getKey() instanceof String name) || value == UNSUPPORTED) {
-                    continue;
-                }
-                try {
-                    message.setObjectProperty(name, value);
-                } catch (JMSException | IllegalArgumentException notAProperty) {
-                    // A name no selector could use, or a value no property can hold: the rest
-                    // of the message is still worth delivering.
-                }
+    private static long deliveryTime(Object annotation, long timestamp) {
+        return switch (annotation) {
+            case Number number -> number.longValue();
+            case Timestamp time -> time.millis();
+            // Said only when there is a delay: without one it is the time of the send (§3.4.13).
+            case null, default -> timestamp;
+        };
+    }
+
+    private static void readApplicationProperties(TassisMessage message, ApplicationProperties application) {
+        for (Map.Entry<Object, Object> property : application.value().entrySet()) {
+            Object value = toJmsValue(property.getValue());
+            if (!(property.getKey() instanceof String name) || value == UNSUPPORTED) {
+                continue;
+            }
+            try {
+                message.setObjectProperty(name, value);
+            } catch (JMSException | IllegalArgumentException notAProperty) {
+                // A name no selector could use, or a value no property can hold: the rest
+                // of the message is still worth delivering.
             }
         }
-        return message;
     }
 
     /** Which JMS message type a message is: what its annotation says, or else what its body looks like. */
