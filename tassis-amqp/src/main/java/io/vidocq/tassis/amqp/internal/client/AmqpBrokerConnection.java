@@ -471,13 +471,27 @@ public final class AmqpBrokerConnection implements BrokerConnection {
                     ? "the broker accepts no connection without a user name and a password"
                     : "the broker offers no way to give it a user name and a password");
         }
-        out.write(FrameCodec.encode(Frame.sasl(init), FrameCodec.MIN_MAX_FRAME_SIZE));
+        out.write(saslFrame(init));
         out.flush();
         Integer code = expect(in, SaslOutcome.class).code();
         if (code == null || code != 0) {
             // The broker does not say which of the two is wrong, and neither does the client.
             throw new JMSSecurityException("the broker rejected the user name or the password");
         }
+    }
+
+    /**
+     * The octets of {@code sasl-init}. A SASL frame holds 512 octets at most, with no way to agree
+     * on more (part 5, §5.3.1): a user name and a password that do not fit cannot be given.
+     */
+    private static byte[] saslFrame(SaslInit init) throws JMSSecurityException {
+        byte[] frame = FrameCodec.encode(Frame.sasl(init), Integer.MAX_VALUE);
+        if (frame.length > FrameCodec.MIN_MAX_FRAME_SIZE) {
+            throw new JMSSecurityException("the user name and the password are too long to be sent: AMQP 1.0 limits"
+                    + " a SASL frame to " + FrameCodec.MIN_MAX_FRAME_SIZE + " octets, and theirs would take "
+                    + frame.length);
+        }
+        return frame;
     }
 
     private static ProtocolHeader readHeader(InputStream in) throws IOException, AmqpDecodeException {

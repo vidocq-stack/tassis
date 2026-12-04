@@ -505,6 +505,7 @@ What to know:
 
 * **A secured broker stays secured.** `removeUser` on its last user does not reopen it to anyone: nobody connects until a user is declared again, anonymous connections aside.
 * **A connection already open outlives its user.** Removing a user, or changing its password with a second `addUser`, closes nothing. A <<pool,pool>> over the broker of the JVM no longer lends such a connection to a new borrower; over the network it does (see <<pool-credentials>>).
+* **Over the network, credentials have a maximum length**, which `addUser` does not check, as the broker of the JVM has none: see <<network-credentials>>.
 * **Users are in memory**, like everything a broker holds: declare them each time the application starts, before the first connection.
 * **Every user has the same rights.** Authentication says who may connect; there is no permission by destination.
 * **Declare the users before the code that connects runs.** Whoever can call `TassisBroker` in the JVM administers the broker: the registry protects a broker from its clients, which matters once they are remote (milestone M11.3), not from the application that hosts it.
@@ -540,6 +541,14 @@ try (JMSContext context = factory.createContext()) {
 It needs one more artifact, `io.vidocq.tassis:tassis-amqp`, which holds the transport. `tassis-core` finds it as a service: on the module path, a module that only provides a service is not resolved by itself, so the application names it, with `requires io.vidocq.tassis.amqp;` in its `module-info.java` or `--add-modules io.vidocq.tassis.amqp` on the command line. An application that also `requires io.vidocq.tassis.server` has it already.
 
 The same address can be given as a setting, `tassis.server=amqp://broker-host:5672`; the port is 5672 when left out. With `amqps` instead of `amqp` the connection is encrypted: see <<tls>>. The user name and the password of `createConnection(userName, password)` are those the broker checks.
+
+[#network-credentials]
+Over the network they are sent in one SASL frame, which AMQP 1.0 limits to 512 octets, with no way to agree on more (part 5, §5.3.1). With Tassis, whose frame also names the host of the URL:
+
+* the user name and the password fit if, in UTF-8, they add up to at most 476 octets less the length of that host name: 467 for `127.0.0.1`;
+* longer ones are refused before they are sent, with a `JMSSecurityException` (`JMSSecurityRuntimeException` from `createContext`), whether the broker is secured or not;
+* this is less than two values of 255 octets each, the length RFC 4616 asks a `PLAIN` server to accept;
+* neither of them can hold the character U+0000, which `PLAIN` uses to separate them: the broker rejects such credentials.
 
 What differs from the broker of the JVM:
 

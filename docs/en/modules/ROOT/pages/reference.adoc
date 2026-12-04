@@ -214,6 +214,7 @@ What the server announces to a client, and accepts from it, is not configurable 
 | Sessions of a connection | 1024
 | Idle time-out announced to the client | 60 s: a client silent for twice as long is given up
 | Time to authenticate and open a connection | 10 s
+| SASL frame, which carries the user name and the password | 512 octets, fixed by AMQP 1.0: see xref:usage.adoc#network-credentials[the length of credentials]
 | Authentication mechanisms | `PLAIN`; `ANONYMOUS` if the broker accepts connections without credentials
 |===
 

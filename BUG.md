@@ -418,16 +418,18 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 ## T-048 · 2026-12-03 · long credentials work in the JVM and throw `IllegalArgumentException` over the network
 
 - **Symptom**: A 255-octet name and password (RFC 4616 §2), or a password of 600 characters, accepted by `addUser`, give `IllegalArgumentException: a frame of 555 octets, when the peer accepts 512 at most` from `createContext`. Also: `addUser` accepts a name or password holding U+0000, which SASL PLAIN cannot carry (refused as a wrong password; probe only, no test).
-- **Minimal repro**: `NetworkEdgeSemanticsTest.longCredentialsConnect`.
-- **Cause hypothesis**: `sasl-init` is encoded with `MIN_MAX_FRAME_SIZE`. AMQP 1.0 caps SASL frames at 512 octets, so the fix may be a documented limit, refused by `addUser` or reported as a `JMSException`, rather than larger frames.
-- **Status**: open, reproduced; not fixed. Issue #30; its test is disabled.
+- **Minimal repro**: `NetworkEdgeSemanticsTest.credentialsTooLongForASaslFrameAreRefused`.
+- **Cause**: `AmqpBrokerConnection.authenticate` encoded `sasl-init` with a maximum of 512 octets, and let the `IllegalArgumentException` of the encoder out. The limit itself is AMQP's: part 5, §5.3.1, a SASL frame is at most MIN-MAX-FRAME-SIZE, which nothing negotiates.
+- **Fix**: the limit is kept by decision; the client refuses credentials that do not fit with a `JMSSecurityException`, and the usage page documents the limit (476 octets for name and password, less the length of the host name). Two values of 255 octets (RFC 4616 §2) therefore stay refused over the network. `addUser` is unchanged: a name or a password holding U+0000 is accepted by it and rejected over the network, now documented.
+- **Status**: fixed 2026-12-04 (refusal; limit accepted). Issue #30.
 
 ## T-049 · 2026-12-03 · `setClientID` on a network connection fails and kills it after a password change
 
 - **Symptom**: An open, unused connection whose user changed password: `setClientID` throws `JMSSecurityException`, and later calls fail with `the connection is closed`. In the JVM it succeeds.
 - **Minimal repro**: `NetworkEdgeSemanticsTest.setClientIdAfterAPasswordChangeLeavesTheOpenConnectionUsable`.
 - **Cause hypothesis**: `claimClientId` disconnects and authenticates again; both the new attempt and the fallback `establish(null)` use the old password.
-- **Status**: open, reproduced; not fixed. Issue #30; its test is disabled.
+- **Analysis (2026-12-04)**: AMQP names a connection by the `container-id` of its one `open`, so an authenticated connection cannot be given an identifier afterwards without a Tassis convention. Delaying `open` until the first use would keep the authentication made at `createConnection`, but a `TassisServer` gives a client 10 s to open (by code reading, not tried). Keeping the first connection until the second one is accepted would not kill it, but `setClientID` would still throw `JMSSecurityException`, and the test as written would stay red.
+- **Status**: open, reproduced; not fixed, waiting for a decision. Issue #30; its test is disabled.
 
 ## T-050 · 2026-12-03 · the pool keeps lending connections for credentials the broker now refuses
 

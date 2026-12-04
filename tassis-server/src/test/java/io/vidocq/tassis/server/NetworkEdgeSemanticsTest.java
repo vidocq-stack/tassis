@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.vidocq.tassis.amqp.internal.messaging.Accepted;
 import io.vidocq.tassis.amqp.internal.messaging.AmqpMessage;
@@ -36,6 +37,8 @@ import io.vidocq.tassis.core.TassisBroker;
 import io.vidocq.tassis.core.TassisConnectionFactory;
 import jakarta.jms.Connection;
 import jakarta.jms.JMSException;
+import jakarta.jms.JMSSecurityException;
+import jakarta.jms.JMSSecurityRuntimeException;
 import jakarta.jms.Message;
 import jakarta.jms.MessageConsumer;
 import jakarta.jms.MessageProducer;
@@ -351,15 +354,61 @@ class NetworkEdgeSemanticsTest {
         }
     }
 
-    /** §6.1.1, RFC 4616 §2: a declared user with 255 octets of name and password connects. */
+    /**
+     * AMQP 1.0 part 5, §5.3.1: a SASL frame holds 512 octets at most, so credentials that RFC 4616
+     * §2 allows may not fit. They are refused as credentials, in both APIs.
+     */
     @Test
-    @Disabled("T-048 (#30): open, see BUG.md")
-    void longCredentialsConnect() {
+    void credentialsTooLongForASaslFrameAreRefused() {
         String name = "n".repeat(255);
         String password = "p".repeat(255);
         TassisBroker.named(broker).addUser(name, password);
 
+        JMSSecurityException refused = assertThrows(JMSSecurityException.class,
+                () -> network.createConnection(name, password).close());
+        assertTrue(refused.getMessage().contains("512"), refused.getMessage());
+        assertFalse(refused.getMessage().contains(password), refused.getMessage());
+        assertThrows(JMSSecurityRuntimeException.class, () -> network.createContext(name, password).close());
+    }
+
+    /** However long they are, past the largest AMQP frame the client accepts included. */
+    @Test
+    void hugeCredentialsAreRefusedAsTheOthers() {
+        String password = "p".repeat(300_000);
+        TassisBroker.named(broker).addUser("bob", password);
+
+        assertThrows(JMSSecurityException.class, () -> network.createConnection("bob", password).close());
+    }
+
+    /** The documented limit: 476 octets for both, less the length of the host name, here 127.0.0.1. */
+    @Test
+    void theLongestCredentialsThatFitASaslFrameConnect() {
+        String name = "n".repeat(200);
+        String password = "p".repeat(476 - "127.0.0.1".length() - name.length());
+        TassisBroker.named(broker).addUser(name, password);
+
         assertDoesNotThrow(() -> network.createContext(name, password).close());
+        assertThrows(JMSSecurityRuntimeException.class,
+                () -> network.createContext(name, password + "p").close());
+    }
+
+    /** The limit counts the octets of the UTF-8, not the characters. */
+    @Test
+    void theSaslLimitCountsOctets() {
+        String password = "\u00e9".repeat(300);
+        TassisBroker.named(broker).addUser("bob", password);
+
+        JMSSecurityException refused = assertThrows(JMSSecurityException.class,
+                () -> network.createConnection("bob", password).close());
+        assertTrue(refused.getMessage().contains("512"), refused.getMessage());
+    }
+
+    /** RFC 4616 §2: U+0000 separates the fields of SASL PLAIN, so neither of them can hold it. */
+    @Test
+    void credentialsHoldingANulAreRefused() {
+        TassisBroker.named(broker).addUser("bob", "one\u0000two");
+
+        assertThrows(JMSSecurityException.class, () -> network.createConnection("bob", "one\u0000two").close());
     }
 
     /** TassisBroker.removeUser, usage "Authentication": open connections stay open after a change. */
