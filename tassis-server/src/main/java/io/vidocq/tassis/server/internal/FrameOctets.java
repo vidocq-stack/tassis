@@ -22,6 +22,7 @@ package io.vidocq.tassis.server.internal;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Arrays;
 
 /** The octets of a frame, as they come from a client. */
 final class FrameOctets {
@@ -31,16 +32,19 @@ final class FrameOctets {
 
     /**
      * The whole frame of {@code size} octets whose first ones, {@code start}, are read already.
+     * Room is made as the octets come, not for the size the client announces: four octets must
+     * not reserve a whole frame.
      *
      * @throws EOFException if the client closes the connection before the end of the frame
      */
     static byte[] read(InputStream in, byte[] start, int size) throws IOException {
-        byte[] frame = new byte[size];
-        System.arraycopy(start, 0, frame, 0, start.length);
-        int rest = size - start.length;
-        if (in.readNBytes(frame, start.length, rest) < rest) {
+        // This form of readNBytes allocates by blocks, as it reads.
+        byte[] rest = in.readNBytes(size - start.length);
+        if (rest.length < size - start.length) {
             throw new EOFException("the client closed the connection in the middle of a frame");
         }
+        byte[] frame = Arrays.copyOf(start, size);
+        System.arraycopy(rest, 0, frame, start.length, rest.length);
         return frame;
     }
 }

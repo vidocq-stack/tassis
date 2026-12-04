@@ -66,6 +66,7 @@ public final class TassisServer implements AutoCloseable {
 
     private static final System.Logger LOG = System.getLogger(TassisServer.class.getName());
 
+    private static final int DEFAULT_MAX_CONNECTIONS = 256;
     private static final long ACCEPT_RETRY_MILLIS = 100;
     private static final long CLOSE_TIME_OUT_MILLIS = 10_000;
 
@@ -73,15 +74,19 @@ public final class TassisServer implements AutoCloseable {
     private final ServerSocket listener;
     // What encrypts the connections, or null for a server that speaks in clear.
     private final SSLContext tls;
+    private final int maxConnections;
+    // Whether the last client was turned away, to say it once. Of the thread that accepts only.
+    private boolean full;
     private final Set<AmqpConnection> connections = ConcurrentHashMap.newKeySet();
     // The thread that accepts: the one that gives the port back, see close().
     private final Thread acceptor;
     private volatile boolean closed;
 
-    private TassisServer(String brokerName, ServerSocket listener, SSLContext tls) {
+    private TassisServer(String brokerName, ServerSocket listener, SSLContext tls, int maxConnections) {
         this.brokerName = brokerName;
         this.listener = listener;
         this.tls = tls;
+        this.maxConnections = maxConnections;
         this.acceptor = Thread.ofVirtual().name("tassis-server-" + brokerName).unstarted(this::accept);
     }
 
@@ -102,6 +107,7 @@ public final class TassisServer implements AutoCloseable {
         // -1: the port of AMQP, with or without TLS
         private int port = -1;
         private SSLContext tls;
+        private int maxConnections = DEFAULT_MAX_CONNECTIONS;
 
         private Builder(String brokerName) {
             this.brokerName = brokerName;
@@ -153,6 +159,10 @@ public final class TassisServer implements AutoCloseable {
          * @throws IllegalArgumentException if the number is below 1
          */
         public Builder maxConnections(int newMaxConnections) {
+            if (newMaxConnections < 1) {
+                throw new IllegalArgumentException(newMaxConnections + " is not a number of connections");
+            }
+            maxConnections = newMaxConnections;
             return this;
         }
 
@@ -168,7 +178,7 @@ public final class TassisServer implements AutoCloseable {
                 ServerSocket listener = new ServerSocket();
                 listener.setReuseAddress(true);
                 listener.bind(new InetSocketAddress(address, listeningPort));
-                TassisServer server = new TassisServer(brokerName, listener, tls);
+                TassisServer server = new TassisServer(brokerName, listener, tls, maxConnections);
                 server.acceptor.start();
                 return server;
             } catch (IOException e) {
@@ -231,15 +241,12 @@ public final class TassisServer implements AutoCloseable {
         while (!closed) {
             try {
                 Socket accepted = listener.accept();
-                prepared(accepted);
-                AmqpConnection connection =
-                        new AmqpConnection(encrypted(accepted), accepted, broker, connections::remove);
-                connections.add(connection);
-                if (closed) {
-                    // close() may have gone through the connections before this one was among them
-                    connection.abort();
+                if (hasRoom()) {
+                    serve(accepted, broker);
+                } else {
+                    // Before anything is spent on it: no thread, no TLS, no buffer.
+                    accepted.close();
                 }
-                connection.start();
             } catch (IOException | RuntimeException e) {
                 if (closed) {
                     return;
@@ -255,6 +262,29 @@ public final class TassisServer implements AutoCloseable {
                 }
             }
         }
+    }
+
+    /** Whether one more client can be served; warns when the server starts turning them away. */
+    private boolean hasRoom() {
+        // Only the thread that accepts adds connections: there cannot be more than counted here.
+        boolean room = connections.size() < maxConnections;
+        if (!room && !full) {
+            LOG.log(System.Logger.Level.WARNING, "the server of " + brokerName + " holds " + maxConnections
+                    + " connections, its maximum: the clients beyond are turned away");
+        }
+        full = !room;
+        return room;
+    }
+
+    private void serve(Socket accepted, Broker broker) throws IOException {
+        prepared(accepted);
+        AmqpConnection connection = new AmqpConnection(encrypted(accepted), accepted, broker, connections::remove);
+        connections.add(connection);
+        if (closed) {
+            // close() may have gone through the connections before this one was among them
+            connection.abort();
+        }
+        connection.start();
     }
 
     /**

@@ -265,9 +265,9 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 ## T-022 · 2026-12-03 · no bound on connections; each may reserve 256 KiB with four octets
 
 - **Symptom**: a server with `-Xmx128m` fails with `OutOfMemoryError` after about 385 connections that went through SASL `ANONYMOUS`, sent the AMQP header and then only the size of a 256 KiB frame. 4000 idle connections before SASL were all accepted (heap used 32 MiB): before authentication a frame is limited to 512 octets.
-- **Minimal repro**: a separate server JVM and a client doing the above; no test in the build (it needs a limited heap). Neither a connection limit nor its absence is in the Limits section of the reference page.
-- **Cause hypothesis**: `AmqpConnection.readFrame` allocates `new byte[size]` on the size announced; `TassisServer.accept` counts no connection. On a broker that is not secured, or for any authenticated user.
-- **Status**: **open**, reproduced, not fixed. No test yet.
+- **Minimal repro**: a separate server JVM and a client doing the above. The build does not reproduce the `OutOfMemoryError` (it needs a limited heap); it tests the two causes: `ConnectionLimitTest` and `FrameOctetsTest`.
+- **Cause**: `AmqpConnection.readFrame` allocated `new byte[size]` on the size announced; `TassisServer.accept` counted no connection. On a broker that is not secured, or for any authenticated user.
+- **Status**: **fixed**: a server holds 256 connections at most unless told otherwise (`TassisServer.Builder.maxConnections`) and closes the ones beyond, and a frame is allocated as its octets come (`FrameOctets`). A heap too small for what that many connections can really send still needs a lower number: see the Limits section of the reference page.
 
 
 ## T-023 · 2026-12-03 · a small message of arrays whose elements take no octet exhausts the heap

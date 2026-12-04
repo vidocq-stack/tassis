@@ -184,6 +184,9 @@ In the module `tassis-server`, package `io.vidocq.tassis.server`. See xref:usage
 | `host(String)` (on the builder)
 | The address to listen on: the loopback address by default.
 
+| `maxConnections(int)` (on the builder)
+| How many connections the server holds at once: 256 by default. See <<limits-connections>>. Throws `IllegalArgumentException` below 1.
+
 | `start()` (on the builder)
 | Starts listening and returns the `TassisServer`. Throws `UncheckedIOException` if the address cannot be listened on.
 
@@ -484,6 +487,15 @@ A broker lives in the JVM that created it, and `TassisServer` opens it to AMQP 1
 Distributed transactions do not go through the network: AMQP 1.0 leaves them unspecified, and the factory of a broker of the network refuses `createXAConnection()`. Local transactions do.
 
 A message a network client rejects, or declares undeliverable to itself, is dropped: there is no dead-letter queue.
+
+[#limits-connections]
+=== A server bounds its connections, not its memory
+
+A `TassisServer` holds 256 connections at once, unless `maxConnections(int)` says otherwise. A connection counts from the moment it is accepted, before authentication, until it has ended. The server closes at once a connection that arrives beyond, without a word of AMQP, and logs a warning when it starts doing so.
+
+* **Size the heap with the number.** Each connection can make the server keep a frame of up to 256 KiB being received: 64 MiB for 256 connections, apart from everything else the server holds. Lower the number for a small heap.
+* **Places are not reserved.** Any client that reaches the port can occupy them, authenticated or not: one that does not open its connection is cut after 10 s, and can connect again. The limit protects the memory of the JVM, not the access of other clients.
+* **No limit by user or by address.**
 
 === What the connection pool does not do
 
