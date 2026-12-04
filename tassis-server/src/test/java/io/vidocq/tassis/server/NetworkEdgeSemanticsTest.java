@@ -72,16 +72,94 @@ class NetworkEdgeSemanticsTest {
 
     /** Session.unsubscribe, §8.3.5: refused while a message received from it is not acknowledged. */
     @Test
-    @Disabled("T-040 (#24): open, see BUG.md")
     void unsubscribeIsRefusedWhileAMessageIsNotAcknowledged() throws JMSException {
         assertUnsubscribeRefused(Session.CLIENT_ACKNOWLEDGE);
     }
 
     /** Session.unsubscribe, §8.3.5: refused while a message received from it is in a pending transaction. */
     @Test
-    @Disabled("T-040 (#24): open, see BUG.md")
     void unsubscribeIsRefusedWhileAMessageIsInAPendingTransaction() throws JMSException {
         assertUnsubscribeRefused(Session.SESSION_TRANSACTED);
+    }
+
+    /** §8.3.5: once the message is acknowledged, the refused unsubscribe succeeds. */
+    @Test
+    void unsubscribeSucceedsOnceTheMessageIsAcknowledged() throws JMSException {
+        try (Connection connection = network.createConnection(); Connection sender = network.createConnection()) {
+            connection.setClientID("client");
+            connection.start();
+            Session session = connection.createSession(Session.CLIENT_ACKNOWLEDGE);
+            MessageConsumer consumer = session.createDurableConsumer(session.createTopic("t"), "durable");
+            Session sending = sender.createSession();
+            sending.createProducer(sending.createTopic("t")).send(sending.createTextMessage("m"));
+            Message received = consumer.receive(5_000);
+            assertNotNull(received);
+            consumer.close();
+            assertThrows(JMSException.class, () -> session.unsubscribe("durable"));
+
+            received.acknowledge();
+
+            assertDoesNotThrow(() -> session.unsubscribe("durable"));
+        }
+    }
+
+    /** §8.3.5: closing the session that held the message gives it back, and nothing is held any more. */
+    @Test
+    void unsubscribeSucceedsOnceTheHoldingSessionIsClosed() throws JMSException {
+        try (Connection connection = network.createConnection(); Connection sender = network.createConnection()) {
+            connection.setClientID("client");
+            connection.start();
+            Session holding = connection.createSession(Session.CLIENT_ACKNOWLEDGE);
+            MessageConsumer consumer = holding.createDurableConsumer(holding.createTopic("t"), "durable");
+            Session sending = sender.createSession();
+            sending.createProducer(sending.createTopic("t")).send(sending.createTextMessage("m"));
+            assertNotNull(consumer.receive(5_000));
+            consumer.close();
+            Session other = connection.createSession();
+            assertThrows(JMSException.class, () -> other.unsubscribe("durable"));
+
+            holding.close();
+
+            assertDoesNotThrow(() -> other.unsubscribe("durable"));
+        }
+    }
+
+    /** A shared non-durable subscription has names of its own: what it holds is not the durable one's. */
+    @Test
+    void unsubscribeIgnoresAMessageHeldByANonDurableSubscriptionOfTheSameName() throws JMSException {
+        try (Connection connection = network.createConnection(); Connection sender = network.createConnection()) {
+            connection.setClientID("client");
+            connection.start();
+            Session session = connection.createSession(Session.CLIENT_ACKNOWLEDGE);
+            session.createDurableConsumer(session.createTopic("kept"), "name").close();
+            MessageConsumer shared = session.createSharedConsumer(session.createTopic("t"), "name");
+            Session sending = sender.createSession();
+            sending.createProducer(sending.createTopic("t")).send(sending.createTextMessage("m"));
+            assertNotNull(shared.receive(5_000));
+            shared.close();
+
+            assertDoesNotThrow(() -> session.unsubscribe("name"));
+        }
+    }
+
+    /** §8.3.5: the consumer that held the message was replaced; the message is still not acknowledged. */
+    @Test
+    @Disabled("T-053: open, see BUG.md")
+    void unsubscribeIsRefusedAfterTheHoldingConsumerWasReplaced() throws JMSException {
+        try (Connection connection = network.createConnection(); Connection sender = network.createConnection()) {
+            connection.setClientID("client");
+            connection.start();
+            Session session = connection.createSession(Session.CLIENT_ACKNOWLEDGE);
+            Topic topic = session.createTopic("t");
+            MessageConsumer consumer = session.createDurableConsumer(topic, "durable");
+            Session sending = sender.createSession();
+            sending.createProducer(sending.createTopic("t")).send(sending.createTextMessage("m"));
+            assertNotNull(consumer.receive(5_000));
+            consumer.close();
+            session.createDurableConsumer(topic, "durable").close();
+
+            assertThrows(JMSException.class, () -> session.unsubscribe("durable"));
+        }
     }
 
     private void assertUnsubscribeRefused(int mode) throws JMSException {
