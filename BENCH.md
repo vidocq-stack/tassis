@@ -23,6 +23,43 @@ which question it answers, and `Rig` who is behind the name of a provider.
 
 ---
 
+## BENCH-20261204-01 — asking a Tassis server before lending a kept connection (T-050)
+
+- **Date**: 2026-12-04
+- **Commit**: `4dbcc7c` (`origin/main`) and `1247176` (the fix of T-050)
+- **JVM**: Temurin 25+36-LTS, default flags
+- **Hardware**: AMD Ryzen 7 5800X (8 cores, 16 threads), 16 GB given to WSL2
+- **OS**: Ubuntu 20.04.6 LTS under WSL2, Linux 5.15.167.4
+- **Why**: the pool now asks a Tassis server, in one round trip, whether the credentials of a
+  kept connection are still accepted.
+- **Exact command**, one jar for each commit, run alone, main and branch alternately, twice:
+  ```bash
+  ./mvnw -ntp -B -Pbench -pl tassis-bench -am clean verify -DskipTests   # Maven 3.9.16
+  java -jar benchmarks.jar PoolBench -p broker=network -prof gc
+  ```
+- **Results** (`PoolBench.openAndClose`, broker=network, mode ss, 20 measures a line):
+  ```
+  jar     run  source        Score       Error  Units      Alloc
+  main    1    direct     1261.280  ±  50.829  us/op    85498 B/op
+  main    1    pooled       10.411  ±   2.947  us/op      958 B/op
+  branch  1    direct     1253.963  ±  48.407  us/op    85699 B/op
+  branch  1    pooled      325.084  ±  15.747  us/op     7219 B/op
+  main    2    direct     1255.600  ±  63.507  us/op    85292 B/op
+  main    2    pooled        9.503  ±   2.225  us/op      950 B/op
+  branch  2    direct     1249.937  ±  54.485  us/op    85675 B/op
+  branch  2    pooled      332.424  ±  13.199  us/op     7216 B/op
+  ```
+- **Delta**: borrowing a kept connection and giving it back goes from 9.5–10.4 µs to
+  325–332 µs, about 320 µs more (31 to 35 times as long), and from about 950 to 7 220 B/op.
+  Opening a connection without a pool is unchanged within the errors (1 250–1 261 µs): the pool
+  is now about 3.8 times cheaper than no pool on the loopback, where it was over 100 times
+  cheaper. Against the earlier entry (7.6 µs pooled, 1 038 µs direct), `origin/main`
+  itself measures higher today: compare the two jars of this entry only.
+- **Not measured**: the broker of the JVM, and a network with real latency, where the added
+  time is one round trip of that network.
+
+---
+
 ## BENCH-20261013-02 — XA costs an ordinary session nothing (M13-1)
 
 - **Date**: 2026-10-13

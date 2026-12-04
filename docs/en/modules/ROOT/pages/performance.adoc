@@ -123,7 +123,7 @@ The first column of figures is the entry BENCH-20261012-04. Until M12-2 every ch
 
 A session costs next to nothing in the JVM: opening a session, a producer and a consumer for each message takes the round trip from 0.30 µs to 0.52 µs. Through the network it costs 0.4 ms, as much as the round trip itself (771 µs for 361 µs): keep a session open rather than open one for each message.
 
-A connection of the network takes 1 ms to open and close, and 7.6 µs to borrow from a xref:usage.adoc#pool[pool] and give back. A connection of the JVM takes 0.9 µs to open and close, less than the pool takes (5.4 µs): the pool is for the network. That is why xref:usage.adoc#injection[injected contexts] come from a pool on the network only.
+A connection of the network takes 1.25 ms to open and close, and 0.33 ms to borrow from a xref:usage.adoc#pool[pool] and give back (`BENCH.md`, BENCH-20261204-01). Most of that is the round trip by which the pool asks a Tassis server whether the xref:usage.adoc#pool-credentials[credentials] are still accepted. A connection of the JVM takes 0.9 µs to open and close, less than the pool takes (5.4 µs): the pool is for the network. That is why xref:usage.adoc#injection[injected contexts] come from a pool on the network only.
 
 == Listeners
 
