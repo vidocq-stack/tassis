@@ -38,7 +38,7 @@ import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
-/** BUG.md T-050 and T-051. The network side of T-050 is in {@code NetworkPoolTest}. */
+/** BUG.md T-050, fixed for the broker of the JVM, and T-051. */
 @Timeout(value = 20, unit = TimeUnit.SECONDS)
 class PoolEdgeSemanticsTest {
 
@@ -134,6 +134,19 @@ class PoolEdgeSemanticsTest {
                 attempt.get();
             }
             assertEquals(0, pool.size());
+        }
+    }
+
+    @Test
+    void aLentConnectionOutlivesItsUser() {
+        TassisBroker.named(broker).addUser("bob", "one");
+        try (TassisConnectionPool pool = pool()) {
+            try (JMSContext context = pool.createContext("bob", "one")) {
+                TassisBroker.named(broker).removeUser("bob");
+
+                assertDoesNotThrow(() -> context.createProducer().send(context.createQueue("orders"), "still here"));
+            }
+            assertThrows(JMSSecurityRuntimeException.class, () -> pool.createContext("bob", "one"));
         }
     }
 

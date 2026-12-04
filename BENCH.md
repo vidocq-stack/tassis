@@ -25,6 +25,9 @@ which question it answers, and `Rig` who is behind the name of a provider.
 
 ## BENCH-20261204-01 — asking a Tassis server before lending a kept connection (T-050)
 
+> **The approach measured here was dropped before merge** (T-050): the pool asks a broker of
+> the network nothing. The figures of the branch below are not those of any release.
+
 - **Date**: 2026-12-04
 - **Commit**: `4dbcc7c` (`origin/main`) and `1247176` (the fix of T-050)
 - **JVM**: Temurin 25+36-LTS, default flags

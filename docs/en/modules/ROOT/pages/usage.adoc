@@ -504,7 +504,7 @@ A refused connection fails with `JMSSecurityException`, or with `JMSSecurityRunt
 What to know:
 
 * **A secured broker stays secured.** `removeUser` on its last user does not reopen it to anyone: nobody connects until a user is declared again, anonymous connections aside.
-* **A connection already open outlives its user.** Removing a user, or changing its password with a second `addUser`, closes nothing. A <<pool,pool>> no longer lends such a connection to a new borrower (see <<pool-credentials>> for the brokers this covers).
+* **A connection already open outlives its user.** Removing a user, or changing its password with a second `addUser`, closes nothing. A <<pool,pool>> over the broker of the JVM no longer lends such a connection to a new borrower; over the network it does (see <<pool-credentials>>).
 * **Users are in memory**, like everything a broker holds: declare them each time the application starts, before the first connection.
 * **Every user has the same rights.** Authentication says who may connect; there is no permission by destination.
 * **Declare the users before the code that connects runs.** Whoever can call `TassisBroker` in the JVM administers the broker: the registry protects a broker from its clients, which matters once they are remote (milestone M11.3), not from the application that hosts it.
@@ -706,27 +706,15 @@ Durable subscriptions that are not shared need a client identifier: use them thr
 [#pool-credentials]
 === Credentials
 
-`createConnection(userName, password)` only gets a connection opened with that name and that password: nobody is handed what another user opened, and a wrong password is refused by the broker as without a pool. The connections of every user count in the same `maxSize`; when the pool is full, a connection nobody is using is closed to make room for another user. The pool keeps the names and passwords in memory for as long as it keeps such a connection.
+`createConnection(userName, password)` only gets a connection opened with that name and that password: nobody is handed what another user opened, and a password the broker never accepted is refused as without a pool. The connections of every user count in the same `maxSize`; when the pool is full, a connection nobody is using is closed to make room for another user. The pool keeps the names and passwords in memory for as long as it keeps such a connection.
 
-Before it lends a connection it kept, the pool makes sure the broker still accepts its credentials. This covers a password changed or declared again, a user removed, a first user declared on an open broker, and `allowAnonymous(false)`. Nobody is authenticated again for it. If the answer is no, the connection is closed and another is opened, which the broker accepts or refuses as without a pool. A connection that is lent is left alone: it outlives its user.
+With the broker of the JVM, the pool does not lend a kept connection whose credentials the broker no longer accepts: after a password changed or declared again, a user removed, a first user declared on an open broker, or `allowAnonymous(false)`. Nobody is authenticated again for it: the connection is closed and another is opened, which the broker accepts or refuses as without a pool. A connection that is lent is left alone: it outlives its user.
 
-[cols="1,3",options="header"]
-|===
-| Broker | How the pool knows
-
-| Of the JVM
-| It reads the user registry: no cost worth counting.
-
-| Tassis server
-| It asks the server, in one round trip each time it lends a kept connection. A server that does not answer within 10 seconds is not taken at its word: another connection is opened.
-
-| Any other, and a Tassis server older than this check
-| *It cannot ask.* A kept connection is lent as long as the pool keeps it: only `maxLifetime` (30 minutes by default) bounds the time during which credentials the broker now refuses are served, counted from the opening of the connection, plus the time of a borrowing under way. `maxLifetime` zero removes the bound.
-|===
+*With a broker of the network, a `TassisServer` included, the pool does not check the credentials again.* A kept connection is lent as long as the pool keeps it: only `maxLifetime` (30 minutes by default) bounds how long credentials the broker now refuses are served. It is counted from the opening of the connection, a connection lent past it is closed when it comes back, and `maxLifetime` zero removes the bound.
 
 === A connection that is lost
 
-A connection lost while nobody uses it is dropped, and the next borrower gets another. One lost while it is lent tells its borrower through the `ExceptionListener`, as any connection does, and is not lent again once closed. Until the loss is noticed, which takes at most the idle time-out of the connection, a borrower may be handed a connection that is gone: its first call fails, and the next borrower gets a new one. This is not so with a Tassis server, which is asked about the credentials first (see <<pool-credentials>>): a connection that does not answer is replaced.
+A connection lost while nobody uses it is dropped, and the next borrower gets another. One lost while it is lent tells its borrower through the `ExceptionListener`, as any connection does, and is not lent again once closed. Until the loss is noticed, which takes at most the idle time-out of the connection, a borrower may be handed a connection that is gone: its first call fails, and the next borrower gets a new one.
 
 === How long a connection is kept
 

@@ -168,8 +168,6 @@ public final class AmqpBrokerConnection implements BrokerConnection {
         int heartbeat;
         /** Whether the broker answers a session flow that asks for an echo: see {@code sync}. */
         boolean echoes;
-        /** Whether the broker can be asked about the credentials: see {@code credentialsStillAccepted}. */
-        boolean checksCredentials;
         Thread reader;
         Thread writer;
         // Guarded by the lock of the connection.
@@ -264,8 +262,6 @@ public final class AmqpBrokerConnection implements BrokerConnection {
     private boolean coordinatorAttaching;
     private long syncsAsked;
     private long syncsAnswered;
-    // The broker said it no longer accepts the credentials of this connection.
-    private boolean revoked;
     // How many messages a consumer may hold and have asked for, together: 1 is one at a time.
     private final int prefetch;
 
@@ -330,7 +326,7 @@ public final class AmqpBrokerConnection implements BrokerConnection {
             out.flush();
 
             if (!readHeader(in).equals(ProtocolHeader.AMQP)) {
-                throw new JMSException(theBroker() + " does not speak AMQP 1.0");
+                throw new JMSException("the broker at " + host + ":" + port + " does not speak AMQP 1.0");
             }
             Open open = expect(in, Open.class);
             if (open.properties() != null && open.properties().containsKey(CONNECTION_ESTABLISHMENT_FAILED)) {
@@ -339,7 +335,18 @@ public final class AmqpBrokerConnection implements BrokerConnection {
             }
             Begin begin = expect(in, Begin.class);
 
-            Wire opened = negotiated(open, socket, transport);
+            Wire opened = new Wire(socket, transport);
+            long peerMax = open.maxFrameSize() == null ? MAX_FRAME_SIZE : open.maxFrameSize();
+            opened.peerMaxFrameSize = Math.max(FrameCodec.MIN_MAX_FRAME_SIZE, Math.min(peerMax, Integer.MAX_VALUE));
+            if (open.idleTimeOut() != null && open.idleTimeOut() > 0) {
+                // Half of what the broker allows, which is what it asks for (§2.4.5).
+                opened.heartbeat = (int) Math.max(1, Math.min(open.idleTimeOut() / 2, Integer.MAX_VALUE));
+            }
+            opened.echoes = open.offeredCapabilities() != null && open.offeredCapabilities().contains(FLOW_ECHO);
+            if (open.offeredCapabilities() == null || !open.offeredCapabilities().contains(ANONYMOUS_RELAY)) {
+                throw new JMSException("the broker at " + host + ":" + port
+                        + " does not let a client send by a link without an address (ANONYMOUS-RELAY)");
+            }
             transport.setSoTimeout(2 * IDLE_TIME_OUT);
             lock.lock();
             try {
@@ -375,59 +382,29 @@ public final class AmqpBrokerConnection implements BrokerConnection {
         } catch (SSLException e) {
             if (aboutTheCertificate(e)) {
                 // Not one the client trusts, or issued to another name than the one asked for.
-                throw problem(theBroker() + " is not trusted: " + e.getMessage(), e);
+                throw problem("the broker at " + host + ":" + port + " is not trusted: " + e.getMessage(), e);
             }
-            throw problem(theBroker()
+            throw problem("the broker at " + host + ":" + port
                     + " and the client could not make an encrypted connection (TLS): " + e.getMessage(), e);
         } catch (IOException e) {
-            throw problem(theBroker() + " cannot be reached: " + e.getMessage(), e);
+            throw problem("the broker at " + host + ":" + port + " cannot be reached: " + e.getMessage(), e);
         } catch (AmqpDecodeException e) {
-            throw problem(theBroker() + " does not speak AMQP 1.0: " + e.getMessage(), e);
+            throw problem("the broker at " + host + ":" + port + " does not speak AMQP 1.0: " + e.getMessage(), e);
         } finally {
             if (!established) {
-                abandon(installed, transport, socket);
+                if (installed != null) {
+                    // Not a connection that was lost: one that was never there.
+                    lock.lock();
+                    try {
+                        installed.closing = true;
+                    } finally {
+                        lock.unlock();
+                    }
+                }
+                closeQuietly(transport);
+                closeQuietly(socket);
             }
         }
-    }
-
-    /** How the broker is named in what the application is told. */
-    private String theBroker() {
-        return "the broker at " + host + ":" + port;
-    }
-
-    /** What the open of the broker says of the connection on that socket. */
-    private Wire negotiated(Open open, Socket socket, Socket transport) throws JMSException {
-        Wire opened = new Wire(socket, transport);
-        long peerMax = open.maxFrameSize() == null ? MAX_FRAME_SIZE : open.maxFrameSize();
-        opened.peerMaxFrameSize = Math.clamp(peerMax, FrameCodec.MIN_MAX_FRAME_SIZE, Integer.MAX_VALUE);
-        if (open.idleTimeOut() != null && open.idleTimeOut() > 0) {
-            // The broker asks to hear from the client twice as often as its time-out requires, as the
-            // specification advises in section 2.4.5.
-            opened.heartbeat = Math.clamp(open.idleTimeOut() / 2, 1, Integer.MAX_VALUE);
-        }
-        List<Symbol> offered = open.offeredCapabilities() == null ? List.of() : open.offeredCapabilities();
-        opened.echoes = offered.contains(FLOW_ECHO);
-        if (!offered.contains(ANONYMOUS_RELAY)) {
-            throw new JMSException(theBroker()
-                    + " does not let a client send by a link without an address (ANONYMOUS-RELAY)");
-        }
-        opened.checksCredentials = offered.contains(CREDENTIAL_CHECK);
-        return opened;
-    }
-
-    /** Closes the sockets of a connection that could not be established. */
-    private void abandon(Wire installed, Socket transport, Socket socket) {
-        if (installed != null) {
-            // Not a connection that was lost: one that was never there.
-            lock.lock();
-            try {
-                installed.closing = true;
-            } finally {
-                lock.unlock();
-            }
-        }
-        closeQuietly(transport);
-        closeQuietly(socket);
     }
 
     /** Whether a handshake failed because of the certificate the broker showed, rather than for want of TLS. */
@@ -478,7 +455,7 @@ public final class AmqpBrokerConnection implements BrokerConnection {
         out.write(ProtocolHeader.SASL.octets());
         out.flush();
         if (!readHeader(in).equals(ProtocolHeader.SASL)) {
-            throw new JMSException(theBroker() + " does not speak AMQP 1.0 with SASL");
+            throw new JMSException("the broker at " + host + ":" + port + " does not speak AMQP 1.0 with SASL");
         }
         List<Symbol> offered = expect(in, SaslMechanisms.class).saslServerMechanisms();
         SaslInit init;
@@ -798,7 +775,6 @@ public final class AmqpBrokerConnection implements BrokerConnection {
         if (flow.handle() == null) {
             // Only ever the echo of a flow the client sent to know the broker has read so far.
             syncsAnswered++;
-            revoked |= flow.properties() != null && flow.properties().containsKey(CREDENTIALS_REVOKED);
             return;
         }
         SenderLink sender = senders.get(flow.handle());
@@ -958,56 +934,9 @@ public final class AmqpBrokerConnection implements BrokerConnection {
             // and the client does not know when it is done.
             return;
         }
-        long asked = askForEcho(null);
-        awaitQuietly(() -> syncsAnswered >= asked);
-    }
-
-    /** Sends a session flow that asks for an echo, and returns the number of its answer. Under the lock. */
-    private long askForEcho(Map<Symbol, Object> properties) {
         long asked = ++syncsAsked;
-        send(new Flow(nextIncomingId, WINDOW, nextOutgoingId, WINDOW, null, null, null, null, null, true,
-                properties));
-        return asked;
-    }
-
-    /**
-     * Asks a Tassis server, in one round trip. Another broker cannot be asked, and is taken to
-     * accept the credentials still. One that does not answer in the time a connection has to
-     * open cannot vouch for them.
-     */
-    @Override
-    public boolean credentialsStillAccepted() {
-        boolean interrupted = false;
-        lock.lock();
-        try {
-            if (lost != null || closed || wire.ended) {
-                return false;
-            }
-            if (!wire.checksCredentials) {
-                return true;
-            }
-            long asked = askForEcho(Map.of(CREDENTIALS_CHECK, true));
-            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CONNECT_TIME_OUT);
-            long remaining = deadline - System.nanoTime();
-            while (syncsAnswered < asked) {
-                if (remaining <= 0 || lost != null || closed || wire.ended) {
-                    return false;
-                }
-                try {
-                    remaining = changed.awaitNanos(remaining);
-                } catch (InterruptedException _) {
-                    // The answer is on its way: it is waited for, and the interrupt kept.
-                    interrupted = true;
-                    remaining = deadline - System.nanoTime();
-                }
-            }
-            return !revoked;
-        } finally {
-            lock.unlock();
-            if (interrupted) {
-                Thread.currentThread().interrupt();
-            }
-        }
+        send(new Flow(nextIncomingId, WINDOW, nextOutgoingId, WINDOW, null, null, null, null, null, true, null));
+        awaitQuietly(() -> syncsAnswered >= asked);
     }
 
     private long allocateHandle() throws JMSException {

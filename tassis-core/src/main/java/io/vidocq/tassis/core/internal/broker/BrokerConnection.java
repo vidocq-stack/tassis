@@ -327,9 +327,8 @@ public interface BrokerConnection {
     /**
      * Whether the broker still accepts the credentials the connection was opened with: what a
      * pool asks before it lends a kept connection to a new borrower. Nobody is authenticated
-     * again, and the connection stays open whatever the answer. A broker of the network is asked,
-     * which takes one round trip; one that has no way to be asked answers {@code true}, and one
-     * that does not answer in time {@code false}.
+     * again, nothing is waited for, and the connection stays open whatever the answer. The
+     * broker of the JVM answers; one of the network is not asked, and this says {@code true}.
      */
     default boolean credentialsStillAccepted() {
         return true;

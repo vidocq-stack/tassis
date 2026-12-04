@@ -466,8 +466,7 @@ public final class AmqpConnection {
     private void sendOpen(Map<Symbol, Object> properties) {
         queue(FrameCodec.encode(Frame.amqp(0, new Open("tassis-" + broker.name(), null, Limits.MAX_FRAME_SIZE,
                 Limits.CHANNEL_MAX, (long) Limits.IDLE_TIME_OUT, null, null,
-                List.of(ANONYMOUS_RELAY, SOLE_CONNECTION, SHARED_SUBS, DELAYED_DELIVERY, FLOW_ECHO,
-                        CREDENTIAL_CHECK),
+                List.of(ANONYMOUS_RELAY, SOLE_CONNECTION, SHARED_SUBS, DELAYED_DELIVERY, FLOW_ECHO),
                 null, properties)), FrameCodec.MIN_MAX_FRAME_SIZE));
         openSent = true;
     }
@@ -1110,7 +1109,7 @@ public final class AmqpConnection {
                             null));
                 }
             } else if (Boolean.TRUE.equals(flow.echo())) {
-                send(session.channel, sessionEcho(session, flow));
+                send(session.channel, sessionFlow(session, null, null, null, null));
             }
             // Credit for one of them, or a window that opens for those that waited for room.
             for (BrowserLink waiting : session.browsers.values()) {
@@ -1124,21 +1123,6 @@ public final class AmqpConnection {
             // After the state has changed: a pump that waits for a message stops waiting and looks.
             pump.consumer.listen(false);
         }
-    }
-
-    /**
-     * The answer to an echo of the session, which says that the credentials are no longer
-     * accepted to a client that asks ({@code Conventions.CREDENTIAL_CHECK}). The connection stays
-     * open: it outlives its user.
-     */
-    private Flow sessionEcho(AmqpSession session, Flow asked) {
-        Flow answer = sessionFlow(session, null, null, null, null);
-        if (asked.properties() == null || !asked.properties().containsKey(CREDENTIALS_CHECK)
-                || link.credentialsStillAccepted()) {
-            return answer;
-        }
-        return new Flow(answer.nextIncomingId(), answer.incomingWindow(), answer.nextOutgoingId(),
-                answer.outgoingWindow(), null, null, null, null, null, null, Map.of(CREDENTIALS_REVOKED, true));
     }
 
     /** Whether the pump of a link may wait for a message: called by the pump once it listens. */

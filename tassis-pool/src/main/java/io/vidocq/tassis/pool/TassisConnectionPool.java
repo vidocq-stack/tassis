@@ -75,10 +75,9 @@ import java.util.concurrent.locks.ReentrantLock;
  *
  * <p><b>Credentials.</b> A borrower only gets a connection opened with the user name and the
  * password it gives. The pool keeps both in memory, for as long as it has such a connection.
- * Before it lends a kept one, it makes sure the broker still accepts them, without
- * authenticating again: for the broker of the JVM at no cost, for a Tassis server in one round
- * trip; otherwise it opens a new connection, which the broker refuses. Another broker cannot be
- * asked: only {@code maxLifetime} bounds how long a connection outlives its credentials.
+ * One of the broker of the JVM is not lent once the broker no longer accepts them. A broker of
+ * the network is not asked again: only {@code maxLifetime} bounds how long a kept connection
+ * outlives its credentials.
  *
  * <p><b>How long a connection is kept.</b> One that nobody has used for {@code idleTimeout} is
  * closed, and so is one older than {@code maxLifetime}, once nobody is using it. A connection
@@ -355,40 +354,8 @@ public final class TassisConnectionPool
         }
     }
 
-    /**
-     * A connection opened as that identity: one that waits, if the broker still accepts its
-     * credentials, or a new one, which the broker authenticates.
-     */
+    /** A connection opened as that identity: one that waits, or a new one if there is room. */
     private Entry acquire(Identity identity) throws JMSException {
-        Entry kept = reserve(identity);
-        if (kept != null) {
-            // Out of the pool and not under the lock: asking may take a round trip.
-            if (kept.physical().credentialsStillAccepted()) {
-                return kept;
-            }
-            // Its place goes to the one opened instead.
-            close(List.of(kept));
-        }
-        try {
-            return new Entry(source.open(identity.userName(), identity.password()), identity);
-        } catch (JMSException | RuntimeException e) {
-            lock.lock();
-            try {
-                size--;
-                changed.signalAll();
-                tick.signalAll();
-            } finally {
-                lock.unlock();
-            }
-            throw e;
-        }
-    }
-
-    /**
-     * Takes a connection that waits for that identity, or else a place to open one in, and then
-     * returns null. Waits if there is neither.
-     */
-    private Entry reserve(Identity identity) throws JMSException {
         long remaining = acquireTimeoutNanos;
         // Whatever the way out, what was taken out of the pool on the way is closed.
         List<Entry> toClose = List.of();
@@ -399,9 +366,18 @@ public final class TassisConnectionPool
                     if (closed) {
                         throw new IllegalStateException("the pool is closed");
                     }
-                    Entry kept = takeKept(identity);
-                    if (kept != null) {
-                        return kept;
+                    Deque<Entry> waiting = idle.get(identity);
+                    if (waiting != null && !waiting.isEmpty()) {
+                        Entry kept = waiting.pollLast();
+                        if (!kept.physical().isLost() && !tooOld(kept, System.nanoTime())
+                                && kept.physical().credentialsStillAccepted()) {
+                            return kept;
+                        }
+                        // Lost and the pool not told yet, past its lifetime, or opened with credentials
+                        // the broker of the JVM now refuses: its place is free.
+                        size--;
+                        doomed.add(kept);
+                        continue;
                     }
                     if (size < maxSize) {
                         // The housekeeper first: if it cannot start, no place is taken.
@@ -434,25 +410,19 @@ public final class TassisConnectionPool
         } finally {
             close(toClose);
         }
-        return null;
-    }
-
-    /**
-     * Takes out the connection of that identity that waits and can still be lent; null if there
-     * is none. Those that cannot be leave the pool on the way. Under the lock.
-     */
-    private Entry takeKept(Identity identity) {
-        Deque<Entry> waiting = idle.get(identity);
-        while (waiting != null && !waiting.isEmpty()) {
-            Entry kept = waiting.pollLast();
-            if (!kept.physical().isLost() && !tooOld(kept, System.nanoTime())) {
-                return kept;
+        try {
+            return new Entry(source.open(identity.userName(), identity.password()), identity);
+        } catch (JMSException | RuntimeException e) {
+            lock.lock();
+            try {
+                size--;
+                changed.signalAll();
+                tick.signalAll();
+            } finally {
+                lock.unlock();
             }
-            // Lost and the pool not told yet, or past its lifetime: its place is free.
-            size--;
-            doomed.add(kept);
+            throw e;
         }
-        return null;
     }
 
     /** Takes a waiting connection out, whatever its identity; null if none waits. Under the lock. */

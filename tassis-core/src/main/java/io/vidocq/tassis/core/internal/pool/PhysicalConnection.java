@@ -79,8 +79,8 @@ public final class PhysicalConnection {
     }
 
     /**
-     * Whether the broker still accepts the credentials the connection was opened with. It may
-     * take a round trip to a broker of the network: never ask under a lock.
+     * Whether the broker still accepts the credentials the connection was opened with, as far as
+     * it is known without waiting: always true for a broker of the network, which is not asked.
      */
     public boolean credentialsStillAccepted() {
         return link.credentialsStillAccepted();
