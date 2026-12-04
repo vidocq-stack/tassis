@@ -128,51 +128,8 @@ public final class JmsMessageCodec {
      */
     public static AmqpMessage toAmqp(TassisMessage message) throws JMSException {
         Map<Object, Object> annotations = new LinkedHashMap<>();
-        Symbol contentType = null;
-        List<Section> body;
-        switch (message) {
-            case TassisTextMessage text -> {
-                annotations.put(MSG_TYPE, TYPE_TEXT);
-                body = List.of(new AmqpValue(text.getText()));
-            }
-            case TassisBytesMessage bytes -> {
-                annotations.put(MSG_TYPE, TYPE_BYTES);
-                contentType = OCTET_STREAM;
-                // The body as the message holds it, which nothing writes to: no copy on the way.
-                body = List.of(new Data(Binary.wrap(bytes.content())));
-            }
-            case TassisMapMessage map -> {
-                annotations.put(MSG_TYPE, TYPE_MAP);
-                Map<String, Object> entries = new LinkedHashMap<>();
-                for (String name : Collections.list(map.getMapNames())) {
-                    entries.put(name, toAmqpValue(map.getObject(name)));
-                }
-                body = List.of(new AmqpValue(entries));
-            }
-            case TassisStreamMessage stream -> {
-                annotations.put(MSG_TYPE, TYPE_STREAM);
-                List<Object> fields = new ArrayList<>();
-                stream.reset();
-                try {
-                    while (true) {
-                        fields.add(toAmqpValue(stream.readObject()));
-                    }
-                } catch (MessageEOFException end) {
-                    // the way a stream message says it has no more fields
-                }
-                body = List.of(new AmqpSequence(fields));
-            }
-            case TassisObjectMessage object -> {
-                annotations.put(MSG_TYPE, TYPE_OBJECT);
-                contentType = SERIALIZED_OBJECT;
-                byte[] serialized = object.serialized();
-                body = List.of(new Data(new Binary(serialized == null ? SERIALIZED_NULL : serialized)));
-            }
-            default -> {
-                annotations.put(MSG_TYPE, TYPE_MESSAGE);
-                body = List.of();
-            }
-        }
+        Body body = bodyOf(message);
+        annotations.put(MSG_TYPE, body.type());
 
         long timestamp = message.getJMSTimestamp();
         long expiration = message.getJMSExpiration();
@@ -194,6 +151,69 @@ public final class JmsMessageCodec {
             annotations.put(DELIVERY_TIME, message.getJMSDeliveryTime());
         }
 
+        PropertySections own = propertiesOf(message);
+
+        String messageId = message.getJMSMessageID();
+        Object correlation = correlationOf(message);
+        Properties properties = new Properties(messageId == null ? null : toIdObject(messageId), null,
+                addressOf(destination), message.getJMSType(), addressOf(replyTo), correlation, body.contentType(), null,
+                expiration == 0 ? null : new Timestamp(expiration), timestamp == 0 ? null : new Timestamp(timestamp),
+                own.groupId(), own.groupSequence(), null);
+
+        return new AmqpMessage(header, null, new MessageAnnotations(annotations),
+                properties.describedValue().isEmpty() ? null : properties,
+                own.application().isEmpty() ? null : new ApplicationProperties(own.application()), body.sections(),
+                null);
+    }
+
+    /** The body of a message, with what says which type of JMS message it is. */
+    private record Body(byte type, Symbol contentType, List<Section> sections) {
+    }
+
+    private static Body bodyOf(TassisMessage message) throws JMSException {
+        return switch (message) {
+            case TassisTextMessage text -> new Body(TYPE_TEXT, null, List.of(new AmqpValue(text.getText())));
+            // The body as the message holds it, which nothing writes to: no copy on the way.
+            case TassisBytesMessage bytes ->
+                    new Body(TYPE_BYTES, OCTET_STREAM, List.of(new Data(Binary.wrap(bytes.content()))));
+            case TassisMapMessage map -> new Body(TYPE_MAP, null, List.of(new AmqpValue(entriesOf(map))));
+            case TassisStreamMessage stream ->
+                    new Body(TYPE_STREAM, null, List.of(new AmqpSequence(fieldsOf(stream))));
+            case TassisObjectMessage object -> {
+                byte[] serialized = object.serialized();
+                yield new Body(TYPE_OBJECT, SERIALIZED_OBJECT,
+                        List.of(new Data(new Binary(serialized == null ? SERIALIZED_NULL : serialized))));
+            }
+            default -> new Body(TYPE_MESSAGE, null, List.of());
+        };
+    }
+
+    private static Map<String, Object> entriesOf(TassisMapMessage map) throws JMSException {
+        Map<String, Object> entries = new LinkedHashMap<>();
+        for (String name : Collections.list(map.getMapNames())) {
+            entries.put(name, toAmqpValue(map.getObject(name)));
+        }
+        return entries;
+    }
+
+    private static List<Object> fieldsOf(TassisStreamMessage stream) throws JMSException {
+        List<Object> fields = new ArrayList<>();
+        stream.reset();
+        try {
+            while (true) {
+                fields.add(toAmqpValue(stream.readObject()));
+            }
+        } catch (MessageEOFException end) {
+            // the way a stream message says it has no more fields
+        }
+        return fields;
+    }
+
+    /** The properties of a message: those of the application, and the two AMQP has fields for. */
+    private record PropertySections(Map<Object, Object> application, String groupId, Long groupSequence) {
+    }
+
+    private static PropertySections propertiesOf(TassisMessage message) throws JMSException {
         Map<Object, Object> application = new LinkedHashMap<>();
         String groupId = null;
         Long groupSequence = null;
@@ -208,17 +228,7 @@ public final class JmsMessageCodec {
                 default -> application.put(name, toAmqpValue(value));
             }
         }
-
-        String messageId = message.getJMSMessageID();
-        Object correlation = correlationOf(message);
-        Properties properties = new Properties(messageId == null ? null : toIdObject(messageId), null,
-                addressOf(destination), message.getJMSType(), addressOf(replyTo), correlation, contentType, null,
-                expiration == 0 ? null : new Timestamp(expiration), timestamp == 0 ? null : new Timestamp(timestamp),
-                groupId, groupSequence, null);
-
-        return new AmqpMessage(header, null, new MessageAnnotations(annotations),
-                properties.describedValue().isEmpty() ? null : properties,
-                application.isEmpty() ? null : new ApplicationProperties(application), body, null);
+        return new PropertySections(application, groupId, groupSequence);
     }
 
     /**
@@ -429,57 +439,65 @@ public final class JmsMessageCodec {
 
     private static TassisMessage body(byte type, List<Section> body) throws JMSException, AmqpDecodeException {
         Object value = body.size() == 1 && body.get(0) instanceof AmqpValue amqpValue ? amqpValue.value() : null;
-        switch (type) {
-            case TYPE_MESSAGE:
-                return new TassisMessage();
-            case TYPE_TEXT:
-                TassisTextMessage text = new TassisTextMessage();
-                if (value instanceof String string) {
-                    text.setText(string);
-                } else if (!body.isEmpty() && body.get(0) instanceof Data) {
-                    text.setText(utf8(octets(body)));
-                } else if (value != null) {
-                    throw new AmqpDecodeException("a text message whose body is no text");
-                }
-                return text;
-            case TYPE_BYTES:
-                // The octets were read for this message alone: it holds them as they are.
-                return TassisBytesMessage.holding(value instanceof Binary binary ? binary.array() : octets(body));
-            case TYPE_OBJECT:
-                TassisObjectMessage object = new TassisObjectMessage();
-                byte[] serialized = value instanceof Binary binary ? binary.array() : octets(body);
-                // Never deserialized here: what the octets are is the business of whoever reads them.
-                // No object: the serialized null, or no octets, as Tassis used to write it (T-047).
-                boolean none = serialized.length == 0 || Arrays.equals(serialized, SERIALIZED_NULL);
-                object.setSerialized(none ? null : serialized);
-                return object;
-            case TYPE_MAP:
-                return mapBody(value, body);
-            case TYPE_STREAM:
-                TassisStreamMessage stream = new TassisStreamMessage();
-                List<Object> fields = new ArrayList<>();
-                if (value instanceof List<?> list) {
-                    fields.addAll(list);
-                } else {
-                    for (Section section : body) {
-                        if (!(section instanceof AmqpSequence sequence)) {
-                            throw new AmqpDecodeException("a stream message whose body is no sequence");
-                        }
-                        fields.addAll(sequence.value());
-                    }
-                }
-                for (Object field : fields) {
-                    Object item = toJmsValue(field);
-                    if (item == UNSUPPORTED) {
-                        throw new AmqpDecodeException("a stream message cannot hold " + field);
-                    }
-                    stream.writeObject(item);
-                }
-                stream.reset();
-                return stream;
-            default:
-                throw new AmqpDecodeException("unknown JMS message type " + type);
+        return switch (type) {
+            case TYPE_MESSAGE -> new TassisMessage();
+            case TYPE_TEXT -> textBody(value, body);
+            // The octets were read for this message alone: it holds them as they are.
+            case TYPE_BYTES -> TassisBytesMessage.holding(value instanceof Binary binary ? binary.array() : octets(body));
+            case TYPE_OBJECT -> objectBody(value, body);
+            case TYPE_MAP -> mapBody(value, body);
+            case TYPE_STREAM -> streamBody(value, body);
+            default -> throw new AmqpDecodeException("unknown JMS message type " + type);
+        };
+    }
+
+    private static TassisTextMessage textBody(Object value, List<Section> body)
+            throws JMSException, AmqpDecodeException {
+        TassisTextMessage text = new TassisTextMessage();
+        if (value instanceof String string) {
+            text.setText(string);
+        } else if (!body.isEmpty() && body.get(0) instanceof Data) {
+            text.setText(utf8(octets(body)));
+        } else if (value != null) {
+            throw new AmqpDecodeException("a text message whose body is no text");
         }
+        return text;
+    }
+
+    private static TassisObjectMessage objectBody(Object value, List<Section> body)
+            throws JMSException, AmqpDecodeException {
+        TassisObjectMessage object = new TassisObjectMessage();
+        byte[] serialized = value instanceof Binary binary ? binary.array() : octets(body);
+        // No object: the serialized null, or no octets, as Tassis used to write it (T-047).
+        boolean none = serialized.length == 0 || Arrays.equals(serialized, SERIALIZED_NULL);
+        // Never deserialized here: what the octets are is the business of whoever reads them.
+        object.setSerialized(none ? null : serialized);
+        return object;
+    }
+
+    private static TassisStreamMessage streamBody(Object value, List<Section> body)
+            throws JMSException, AmqpDecodeException {
+        TassisStreamMessage stream = new TassisStreamMessage();
+        List<Object> fields = new ArrayList<>();
+        if (value instanceof List<?> list) {
+            fields.addAll(list);
+        } else {
+            for (Section section : body) {
+                if (!(section instanceof AmqpSequence sequence)) {
+                    throw new AmqpDecodeException("a stream message whose body is no sequence");
+                }
+                fields.addAll(sequence.value());
+            }
+        }
+        for (Object field : fields) {
+            Object item = toJmsValue(field);
+            if (item == UNSUPPORTED) {
+                throw new AmqpDecodeException("a stream message cannot hold " + field);
+            }
+            stream.writeObject(item);
+        }
+        stream.reset();
+        return stream;
     }
 
     private static TassisMapMessage mapBody(Object value, List<Section> body)
