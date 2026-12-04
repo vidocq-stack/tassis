@@ -22,21 +22,27 @@ package io.vidocq.tassis.pool;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.vidocq.tassis.core.TassisBroker;
 import io.vidocq.tassis.core.TassisConnectionFactory;
 import jakarta.jms.JMSContext;
 import jakarta.jms.JMSSecurityRuntimeException;
+import java.time.Duration;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import org.junit.jupiter.api.Disabled;
+import java.util.concurrent.TimeoutException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** BUG.md T-050, fixed for the broker of the JVM, and T-051. */
 @Timeout(value = 20, unit = TimeUnit.SECONDS)
@@ -156,11 +162,62 @@ class PoolEdgeSemanticsTest {
 
     /** A duration the settings accept builds a pool, or is refused as a setting. */
     @Test
-    @Disabled("T-051 (#32): open, see BUG.md")
     void aVeryLongDurationDoesNotOverflow() {
         TassisConnectionFactory factory =
                 TassisConnectionFactory.fromUrl("tassis:vm:" + broker + "?pool.idleTimeout=P200000D");
 
         assertDoesNotThrow(() -> TassisConnectionPool.over(factory).build().close());
+    }
+
+    /** usage "Settings": each of the four, in a URL or by key; the connection is kept and lent again. */
+    @ParameterizedTest
+    @ValueSource(strings = {"acquireTimeout", "idleTimeout", "maxLifetime", "leakThreshold"})
+    void eachDurationOfTheSettingsMayBeVeryLong(String name) {
+        for (TassisConnectionFactory factory : List.of(
+                TassisConnectionFactory.fromUrl("tassis:vm:" + broker + "?pool." + name + "=P200000D"),
+                TassisConnectionFactory.from(Map.of("tassis.broker", broker, "tassis.pool." + name, "P200000D")))) {
+            try (TassisConnectionPool pool = TassisConnectionPool.over(factory).build()) {
+                pool.createContext().close();
+                pool.createContext().close();
+
+                assertEquals(1, pool.size());
+                assertEquals(1, pool.idle());
+            }
+        }
+    }
+
+    /** The longest durations there are: a borrower waits for the connection, which is kept. */
+    @Test
+    void theBuilderTakesTheLongestDurations() throws Exception {
+        Duration longest = ChronoUnit.FOREVER.getDuration();
+        try (TassisConnectionPool pool = TassisConnectionPool.over(new TassisConnectionFactory(broker))
+                        .maxSize(1)
+                        .acquireTimeout(longest)
+                        .idleTimeout(longest)
+                        .maxLifetime(longest)
+                        .leakThreshold(longest)
+                        .build();
+                ExecutorService borrowers = Executors.newVirtualThreadPerTaskExecutor()) {
+            JMSContext first = pool.createContext();
+            Future<?> second = borrowers.submit(() -> pool.createContext().close());
+            assertThrows(TimeoutException.class, () -> second.get(200, TimeUnit.MILLISECONDS));
+            first.close();
+            second.get();
+
+            assertEquals(1, pool.size());
+            assertEquals(1, pool.idle());
+        }
+    }
+
+    /** What ISO-8601 can write and a {@code Duration} cannot hold is a setting error, not an overflow. */
+    @ParameterizedTest
+    @ValueSource(strings = {"acquireTimeout", "idleTimeout", "maxLifetime", "leakThreshold"})
+    void aDurationPastWhatCanBeHeldIsRefusedAsASetting(String name) {
+        String url = "tassis:vm:" + broker + "?pool." + name + "=P200000000000000000D";
+
+        IllegalArgumentException refused =
+                assertThrows(IllegalArgumentException.class, () -> TassisConnectionFactory.fromUrl(url));
+        assertTrue(refused.getMessage().startsWith("tassis.pool." + name + " must be a duration"),
+                refused.getMessage());
     }
 }

@@ -44,6 +44,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -172,10 +173,15 @@ public final class TassisConnectionPool
     private TassisConnectionPool(Builder builder) {
         this.source = builder.source;
         this.maxSize = builder.maxSize;
-        this.acquireTimeoutNanos = builder.acquireTimeout.toNanos();
-        this.idleTimeoutNanos = builder.idleTimeout.toNanos();
-        this.maxLifetimeNanos = builder.maxLifetime.toNanos();
-        this.leakThresholdNanos = builder.leakThreshold.toNanos();
+        this.acquireTimeoutNanos = nanos(builder.acquireTimeout);
+        this.idleTimeoutNanos = nanos(builder.idleTimeout);
+        this.maxLifetimeNanos = nanos(builder.maxLifetime);
+        this.leakThresholdNanos = nanos(builder.leakThreshold);
+    }
+
+    /** In nanoseconds; one too long for that, past 292 years, counts as the longest there is. */
+    private static long nanos(Duration duration) {
+        return TimeUnit.NANOSECONDS.convert(duration);
     }
 
     /**

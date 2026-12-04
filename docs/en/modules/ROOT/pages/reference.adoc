@@ -391,7 +391,7 @@ A connection factory is configured in code, by settings, or by a connection URL.
 | How long a connection may be lent before it is reported in the log. `PT0S` for never.
 |===
 
-The settings `tassis.pool.*` are what a <<tassis-pool,`TassisConnectionPool`>> built over the factory starts from: a factory carries them and makes no use of them itself. Their durations are written as ISO-8601 says: `PT30S`, `PT10M`, `PT1H30M`.
+The settings `tassis.pool.*` are what a <<tassis-pool,`TassisConnectionPool`>> built over the factory starts from: a factory carries them and makes no use of them itself. Their durations are written as ISO-8601 says: `PT30S`, `PT10M`, `PT1H30M`. A pool takes a very long one, from the settings or from the builder: past about 292 years (`Long.MAX_VALUE` nanoseconds) it counts as that. One too long for a `java.time.Duration` to hold is refused when the settings are read.
 
 === Settings by key
 

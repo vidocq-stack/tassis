@@ -444,8 +444,9 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 
 - **Symptom**: `pool.idleTimeout=P200000D` (likewise the three other durations) is accepted by the settings, then `build()` throws `ArithmeticException: long overflow`. Low severity.
 - **Minimal repro**: `PoolEdgeSemanticsTest.aVeryLongDurationDoesNotOverflow`.
-- **Cause hypothesis**: `Duration.toNanos()` in the constructor of `TassisConnectionPool`.
-- **Status**: open, reproduced; not fixed. Issue #32; its test is disabled.
+- **Cause** (confirmed): `Duration.toNanos()` in the constructor of `TassisConnectionPool`, for the four durations, set by URL, by key or on the builder.
+- **Fix**: accepted rather than refused, as the settings take any duration from zero up. The constructor converts with `TimeUnit.NANOSECONDS.convert`, which saturates: past about 292 years a duration counts as `Long.MAX_VALUE` nanoseconds. One a `Duration` cannot hold was already refused as a setting.
+- **Status**: fixed 2026-12-04. Issue #32; `PoolEdgeSemanticsTest`.
 
 ## T-052 · 2026-12-03 · a context first used in a `@PreDestroy` is never closed
 
