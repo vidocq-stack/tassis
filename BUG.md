@@ -391,8 +391,8 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 
 - **Symptom**: A message received twice, then sent to another queue, is browsed there with `JMSRedelivered` true and `JMSXDeliveryCount` 2, in the JVM and over the network. A receive shows false and 1.
 - **Minimal repro**: `EdgeSemanticsTest.browsingAResentMessageDoesNotShowThePreviousDeliveries`.
-- **Cause hypothesis**: A send does not reset `redelivered` nor remove `JMSXDeliveryCount` from the copy it stores; only a delivery overwrites them.
-- **Status**: open, reproduced; not fixed. Issue #28; its test is disabled.
+- **Cause**: established. `Messages.snapshot`, the copy a send stores or encodes, kept `redelivered` and `JMSXDeliveryCount` of the received message; only a delivery overwrote them, and a browse is not one. Over the network the client also wrote the count into the AMQP header (`delivery-count`), and the server kept whatever count a peer sent.
+- **Status**: fixed (2026-12-04). `TassisMessage.markSent()` clears both, called on the copy a send takes (in the JVM and in the network client) and by the server on every message a peer transfers to it. Tests: `EdgeSemanticsTest` (browse, transacted and not), `NetworkEdgeSemanticsTest` (browse, and a delivery count sent by a raw peer). Issue #28.
 
 ## T-045 · 2026-12-03 · selectors treat -0.0 as smaller than 0, and NaN as equal to itself and greater than any number
 

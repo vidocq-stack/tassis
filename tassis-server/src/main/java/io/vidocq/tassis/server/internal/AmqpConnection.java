@@ -1431,6 +1431,8 @@ public final class AmqpConnection {
     private DeliveryState store(IncomingLink incoming, byte[] octets, Binary transactionId) {
         try {
             TassisMessage message = JmsMessageCodec.toJms(AmqpMessage.decode(octets));
+            // A peer may say a delivery count in what it sends: the destination starts afresh.
+            message.markSent();
             String address = incoming.address;
             boolean topic = incoming.topic;
             boolean temporary = incoming.temporary;

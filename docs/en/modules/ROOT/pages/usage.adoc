@@ -256,6 +256,7 @@ try (Session transacted = connection.createSession(Session.SESSION_TRANSACTED)) 
 ----
 
 * `JMSXDeliveryCount` is set on every delivery, starting at 1. `JMSRedelivered` is true from the second delivery on.
+* A send starts afresh: a received message that is sent again is stored with `JMSRedelivered` false and without `JMSXDeliveryCount`, so a browser of its new destination does not show the earlier deliveries. A delivery count that a peer sends over the network is ignored in the same way. The object the application sent keeps its own values.
 * A message given back returns to the place it had in its queue or subscription, ahead of the messages sent after it.
 * It is available again immediately: there is no redelivery delay.
 * There is no redelivery limit for `receive`, for client-acknowledged listeners or for transacted sessions: a message that is always rolled back is redelivered for ever. The one limit that exists concerns automatically acknowledged listeners, and is described under <<listeners>>.

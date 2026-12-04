@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import jakarta.jms.Connection;
 import jakarta.jms.JMSException;
@@ -36,6 +37,8 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Behaviour at the edges of the specification (BUG.md T-044 to T-046). */
 @Timeout(value = 20, unit = TimeUnit.SECONDS)
@@ -90,7 +93,6 @@ class EdgeSemanticsTest {
 
     /** §3.4.7, §3.5.11: a message never delivered from this queue is not a redelivery. */
     @Test
-    @Disabled("T-044 (#28): open, see BUG.md")
     void browsingAResentMessageDoesNotShowThePreviousDeliveries() throws JMSException {
         try (Connection connection = factory.createConnection()) {
             connection.start();
@@ -110,6 +112,36 @@ class EdgeSemanticsTest {
             assertFalse(browsed.getJMSRedelivered(), "JMSRedelivered");
             assertFalse(browsed.propertyExists("JMSXDeliveryCount") && browsed.getIntProperty("JMSXDeliveryCount") > 1,
                     "JMSXDeliveryCount of the previous queue");
+        }
+    }
+
+    /** §3.4.7: a send stores a message that was never delivered; the sender's own object keeps what it was. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aResentMessageStartsAfreshAndTheSendersObjectIsUntouched(boolean transacted) throws JMSException {
+        try (Connection connection = factory.createConnection()) {
+            connection.start();
+            Session session = connection.createSession(Session.CLIENT_ACKNOWLEDGE);
+            Queue first = session.createQueue("first-" + transacted);
+            Queue second = session.createQueue("second-" + transacted);
+            session.createProducer(first).send(session.createTextMessage("m"));
+            MessageConsumer consumer = session.createConsumer(first);
+            assertNotNull(consumer.receive(2_000));
+            session.recover();
+            Message redelivered = consumer.receive(2_000);
+            redelivered.acknowledge();
+
+            Session sending = connection.createSession(transacted ? Session.SESSION_TRANSACTED : Session.AUTO_ACKNOWLEDGE);
+            sending.createProducer(second).send(redelivered);
+            if (transacted) {
+                sending.commit();
+            }
+
+            Message browsed = (Message) session.createBrowser(second).getEnumeration().nextElement();
+            assertFalse(browsed.getJMSRedelivered(), "JMSRedelivered");
+            assertFalse(browsed.propertyExists("JMSXDeliveryCount"), "JMSXDeliveryCount");
+            assertTrue(redelivered.getJMSRedelivered(), "the sender's JMSRedelivered");
+            assertEquals(2, redelivered.getIntProperty("JMSXDeliveryCount"), "the sender's JMSXDeliveryCount");
         }
     }
 }

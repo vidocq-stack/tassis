@@ -82,6 +82,16 @@ public class TassisMessage implements Message {
         markReceived();
     }
 
+    /**
+     * Puts this message in the state of a message being sent, which no destination has delivered
+     * yet: no {@code JMSRedelivered} (§3.4.7) and no {@code JMSXDeliveryCount} (§3.5.11). A
+     * received message that is sent again carries those of its previous deliveries.
+     */
+    public final void markSent() {
+        redelivered = false;
+        properties.remove("JMSXDeliveryCount");
+    }
+
     /** Sets what {@link #acknowledge()} does; by default it does nothing. */
     public final void onAcknowledge(Acknowledgement acknowledgement) {
         this.acknowledgement = acknowledgement;

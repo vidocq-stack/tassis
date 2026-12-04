@@ -36,14 +36,18 @@ public final class Messages {
     }
 
     /**
-     * Returns an independent Tassis copy of {@code message}. A message of
+     * Returns an independent Tassis copy of {@code message} to be sent, without what its
+     * previous deliveries left on it ({@link TassisMessage#markSent()}). A message of
      * another provider's implementation is rebuilt through the
      * {@code jakarta.jms} interfaces alone (Jakarta Messaging 3.1 §3.12).
      */
     public static TassisMessage snapshot(Message message) throws JMSException {
-        if (message instanceof TassisMessage own) {
-            return own.copy();
-        }
+        TassisMessage copy = message instanceof TassisMessage own ? own.copy() : foreignCopy(message);
+        copy.markSent();
+        return copy;
+    }
+
+    private static TassisMessage foreignCopy(Message message) throws JMSException {
         TassisMessage copy = foreignBody(message);
         copy.setJMSMessageID(message.getJMSMessageID());
         copy.setJMSTimestamp(message.getJMSTimestamp());
@@ -51,7 +55,6 @@ public final class Messages {
         copy.setJMSReplyTo(message.getJMSReplyTo());
         copy.setJMSDestination(message.getJMSDestination());
         copy.setJMSDeliveryMode(message.getJMSDeliveryMode());
-        copy.setJMSRedelivered(message.getJMSRedelivered());
         copy.setJMSType(message.getJMSType());
         copy.setJMSExpiration(message.getJMSExpiration());
         copy.setJMSDeliveryTime(message.getJMSDeliveryTime());

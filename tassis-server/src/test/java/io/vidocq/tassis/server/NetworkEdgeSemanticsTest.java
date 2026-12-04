@@ -22,10 +22,16 @@ package io.vidocq.tassis.server;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import io.vidocq.tassis.amqp.internal.messaging.Accepted;
+import io.vidocq.tassis.amqp.internal.messaging.AmqpMessage;
+import io.vidocq.tassis.amqp.internal.messaging.AmqpValue;
+import io.vidocq.tassis.amqp.internal.messaging.Header;
+import io.vidocq.tassis.amqp.internal.transport.Disposition;
 import io.vidocq.tassis.core.TassisBroker;
 import io.vidocq.tassis.core.TassisConnectionFactory;
 import jakarta.jms.Connection;
@@ -36,6 +42,7 @@ import jakarta.jms.Queue;
 import jakarta.jms.Session;
 import jakarta.jms.TemporaryQueue;
 import jakarta.jms.Topic;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Disabled;
@@ -44,7 +51,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
-/** What the network changes in the behaviour of the in-VM broker (BUG.md T-040 to T-043, T-048, T-049). */
+/** What the network changes in the behaviour of the in-VM broker (BUG.md T-040 to T-044, T-048, T-049). */
 @Timeout(value = 20, unit = TimeUnit.SECONDS)
 class NetworkEdgeSemanticsTest {
 
@@ -146,6 +153,55 @@ class NetworkEdgeSemanticsTest {
             Queue replyTo = (Queue) received.getJMSReplyTo();
             assertThrows(JMSException.class, () -> answering.createConsumer(replyTo));
         }
+    }
+
+    /** §3.4.7, §3.5.11: a message never delivered from this queue is not a redelivery. */
+    @Test
+    void browsingAResentMessageDoesNotShowThePreviousDeliveries() throws JMSException {
+        try (Connection connection = network.createConnection()) {
+            connection.start();
+            Session session = connection.createSession(Session.CLIENT_ACKNOWLEDGE);
+            Queue first = session.createQueue("first");
+            Queue second = session.createQueue("second");
+            session.createProducer(first).send(session.createTextMessage("m"));
+            MessageConsumer consumer = session.createConsumer(first);
+            assertNotNull(consumer.receive(5_000));
+            session.recover();
+            Message redelivered = consumer.receive(5_000);
+            assertNotNull(redelivered);
+            redelivered.acknowledge();
+
+            session.createProducer(second).send(redelivered);
+
+            assertNeverDelivered((Message) session.createBrowser(second).getEnumeration().nextElement());
+        }
+    }
+
+    /** A peer that is not a Tassis client may say a delivery count in what it sends: the queue starts afresh. */
+    @Test
+    void theDeliveryCountAPeerSendsIsNotKept() throws Exception {
+        try (Wire wire = new Wire(server.port()).ready()) {
+            wire.attachSender(0, "counted");
+            wire.transfer(0, 0, new AmqpMessage(new Header(null, null, null, null, 3L), null, null, null, null,
+                    List.of(new AmqpValue("m")), null));
+            assertEquals(new Accepted(), wire.expect(Disposition.class).state());
+        }
+        try (Connection connection = network.createConnection()) {
+            connection.start();
+            Session session = connection.createSession();
+            Queue queue = session.createQueue("counted");
+
+            assertNeverDelivered((Message) session.createBrowser(queue).getEnumeration().nextElement());
+            Message received = session.createConsumer(queue).receive(5_000);
+            assertNotNull(received);
+            assertFalse(received.getJMSRedelivered(), "JMSRedelivered");
+            assertEquals(1, received.getIntProperty("JMSXDeliveryCount"));
+        }
+    }
+
+    private static void assertNeverDelivered(Message browsed) throws JMSException {
+        assertFalse(browsed.getJMSRedelivered(), "JMSRedelivered");
+        assertFalse(browsed.propertyExists("JMSXDeliveryCount"), "JMSXDeliveryCount");
     }
 
     /** §6.1.1, RFC 4616 §2: a declared user with 255 octets of name and password connects. */
