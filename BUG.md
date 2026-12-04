@@ -460,3 +460,31 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 - **Minimal repro**: `NetworkEdgeSemanticsTest.unsubscribeIsRefusedAfterTheHoldingConsumerWasReplaced`.
 - **Cause**: `AmqpBrokerConnection.subscribe` detaches the closed link of the same name (the new link takes that name), so the broker has the delivery back and the client no longer counts it. A later acknowledge of that message by the session does nothing either (by code reading, no test).
 - **Status**: open, reproduced; not fixed; its test is disabled.
+
+## T-054 · 2026-12-04 · over the network, a commit that took effect is reported as rolled back
+
+- **Symptom**: the connection is lost after the broker has read the commit and before the client has its answer: `commit` throws `TransactionRolledBackException` ("the transaction was rolled back: the connection ... is lost") while the broker committed. An application that does the work again sends it twice. Seen with Artemis (one send; two sends and a receipt; a plain broker stop) and with `TassisServer.close()`, in clear and over TLS. Apache Qpid JMS, on the same fault, throws `IllegalStateException` (connection failed) and claims no rollback.
+- **Minimal repro**: `ArtemisCutTest.aCommitOfOneSendThatTookEffectIsNotReportedAsRolledBack`, `ArtemisCutTest.aCommitWhoseDischargeAnswerIsLostIsNotReportedAsRolledBack`. Under load: `ArtemisStopTest` (3 of the 4 commits reported rolled back were there, 5 runs of 5), `TassisServerFaultsTest.whatTheClientsWereToldHoldsAfterTheServerClosed` (1 run of 5).
+- **Cause** (established by reading): `TassisSession.commit` turns every `JMSException` of `BrokerConnection.commit` into `TransactionRolledBackException`; `AmqpBrokerConnection.commit` does not tell a refusal of the broker from an answer that never came.
+- **Status**: open, reproduced; not fixed; its tests are disabled.
+
+## T-055 · 2026-12-04 · over the network, a commit of receipts only succeeds though the broker never got it
+
+- **Symptom**: a transacted session receives a message and commits, with nothing to send; the connection is cut before the acknowledgement reaches the broker: `commit` has returned normally, and the message is still in the queue, to be delivered again (§6.2.7). Seen with Artemis, in clear and over TLS. Apache Qpid JMS makes `commit` fail.
+- **Minimal repro**: `ArtemisCutTest.aCommitOfReceiptsThatReturnsHasConsumedThem`.
+- **Cause** (established by reading): with no send, `AmqpBrokerConnection.commit` only queues `accepted` dispositions and returns ("settling needs no transaction"): no transaction, nothing awaited.
+- **Status**: open, reproduced; not fixed; its test is disabled. `acknowledge()` behaves the same way in Tassis and in Qpid JMS, and §6.2.10 allows a redelivery after a failure: not logged.
+
+## T-056 · 2026-12-04 · on a frozen connection, `receive(1000)` lasts two minutes
+
+- **Symptom**: no octet goes either way and nothing is closed: `receive(1000)` and `receiveNoWait()` throw only after about 120 s, when the client gives the broker up (twice its idle time-out). `consumer.close()`, `session.close()` and `connection.close()` also return only then. Everything does end, and the exception listener is told. Apache Qpid JMS was also still blocked after 15 s, in `receive(1000)` and in `close()` (not measured further).
+- **Minimal repro**: `ArtemisFreezeTest.aReceiveWithATimeoutDoesNotOutlastItByMuchOnAFrozenConnection`; durations in the output of `ArtemisFreezeTest.everyBlockingCallEndsOnAFrozenConnection`.
+- **Cause** (established by reading): once out of time, `ReceiverLink.next` drains the link and waits for the answer with no deadline (`awaitQuietly`); `close` does the same, so the 5 s `CLOSE_TIME_OUT` is never reached.
+- **Status**: open, reproduced; not fixed; its test is disabled. Low: whether a time-out should bound the drain is a design choice.
+
+## T-057 · 2026-12-04 · a consumer whose link the broker ends is dead in silence
+
+- **Symptom**: the broker deletes the queue under a consumer: the blocked `receive()` returns null, every later `receive(2000)` returns null at once (a loop on it spins), a listener hears nothing more, even after the queue exists again, and the exception listener is not told. The reason the broker gave (`amqp:resource-deleted`) is lost. Apache Qpid JMS makes `receive` throw, names the reason, and told the exception listener in the listener case.
+- **Minimal repro**: `ArtemisLimitsTest.aReceiveOnAQueueTheBrokerDeletesSaysSo`, `ArtemisLimitsTest.aListenerOnAQueueTheBrokerDeletesIsNotLeftInSilence`.
+- **Cause** (established by reading): `AmqpBrokerConnection.detached` drops `detach.error()`; `ReceiverLink.next` returns null for a detached link as for a closed consumer. By reading only, no test: a link messages are sent by that the broker ends is never attached again, so every later send of the connection would fail.
+- **Status**: open, reproduced; not fixed; its tests are disabled.
