@@ -366,18 +366,9 @@ public final class TassisConnectionPool
                     if (closed) {
                         throw new IllegalStateException("the pool is closed");
                     }
-                    Deque<Entry> waiting = idle.get(identity);
-                    if (waiting != null && !waiting.isEmpty()) {
-                        Entry kept = waiting.pollLast();
-                        if (!kept.physical().isLost() && !tooOld(kept, System.nanoTime())
-                                && kept.physical().credentialsStillAccepted()) {
-                            return kept;
-                        }
-                        // Lost and the pool not told yet, past its lifetime, or opened with credentials
-                        // the broker of the JVM now refuses: its place is free.
-                        size--;
-                        doomed.add(kept);
-                        continue;
+                    Entry kept = takeKept(identity);
+                    if (kept != null) {
+                        return kept;
                     }
                     if (size < maxSize) {
                         // The housekeeper first: if it cannot start, no place is taken.
@@ -423,6 +414,27 @@ public final class TassisConnectionPool
             }
             throw e;
         }
+    }
+
+    /**
+     * Takes out the connection of that identity that waits and can still be lent; null if there
+     * is none. Those that cannot be leave the pool on the way: lost and the pool not told yet,
+     * past their lifetime, or opened with credentials the broker of the JVM now refuses. Under
+     * the lock.
+     */
+    private Entry takeKept(Identity identity) {
+        Deque<Entry> waiting = idle.get(identity);
+        while (waiting != null && !waiting.isEmpty()) {
+            Entry kept = waiting.pollLast();
+            if (!kept.physical().isLost() && !tooOld(kept, System.nanoTime())
+                    && kept.physical().credentialsStillAccepted()) {
+                return kept;
+            }
+            // Its place is free.
+            size--;
+            doomed.add(kept);
+        }
+        return null;
     }
 
     /** Takes a waiting connection out, whatever its identity; null if none waits. Under the lock. */
