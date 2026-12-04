@@ -188,7 +188,7 @@ public final class JmsMessageCodec {
         };
     }
 
-    private static Map<String, Object> entriesOf(TassisMapMessage map) throws JMSException {
+    private static Map<String, Object> entriesOf(TassisMapMessage map) {
         Map<String, Object> entries = new LinkedHashMap<>();
         for (String name : Collections.list(map.getMapNames())) {
             entries.put(name, toAmqpValue(map.getObject(name)));
@@ -199,12 +199,14 @@ public final class JmsMessageCodec {
     private static List<Object> fieldsOf(TassisStreamMessage stream) throws JMSException {
         List<Object> fields = new ArrayList<>();
         stream.reset();
-        try {
-            while (true) {
+        boolean more = true;
+        while (more) {
+            try {
                 fields.add(toAmqpValue(stream.readObject()));
+            } catch (MessageEOFException end) {
+                // the way a stream message says it has no more fields
+                more = false;
             }
-        } catch (MessageEOFException end) {
-            // the way a stream message says it has no more fields
         }
         return fields;
     }
@@ -213,7 +215,7 @@ public final class JmsMessageCodec {
     private record PropertySections(Map<Object, Object> application, String groupId, Long groupSequence) {
     }
 
-    private static PropertySections propertiesOf(TassisMessage message) throws JMSException {
+    private static PropertySections propertiesOf(TassisMessage message) {
         Map<Object, Object> application = new LinkedHashMap<>();
         String groupId = null;
         Long groupSequence = null;
@@ -273,8 +275,10 @@ public final class JmsMessageCodec {
     }
 
     private static String addressOf(Destination destination) throws JMSException {
+        if (destination == null) {
+            return null;
+        }
         return switch (destination) {
-            case null -> null;
             case Queue queue -> queue.getQueueName();
             case Topic topic -> topic.getTopicName();
             default -> destination.toString();
