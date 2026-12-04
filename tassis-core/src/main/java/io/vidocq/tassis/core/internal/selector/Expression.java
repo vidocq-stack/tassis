@@ -175,17 +175,9 @@ sealed interface Expression {
                 return null;
             }
             if (l instanceof Number a && r instanceof Number b) {
-                int order = a instanceof Long && b instanceof Long
-                        ? Long.compare(a.longValue(), b.longValue())
-                        : Double.compare(a.doubleValue(), b.doubleValue());
-                return switch (comparator) {
-                    case EQUAL -> order == 0;
-                    case NOT_EQUAL -> order != 0;
-                    case LESS -> order < 0;
-                    case LESS_OR_EQUAL -> order <= 0;
-                    case GREATER -> order > 0;
-                    case GREATER_OR_EQUAL -> order >= 0;
-                };
+                return a instanceof Long && b instanceof Long
+                        ? exact(a.longValue(), b.longValue())
+                        : approximate(a.doubleValue(), b.doubleValue());
             }
             // Strings and booleans only know equality.
             boolean alike = l instanceof String && r instanceof String || l instanceof Boolean && r instanceof Boolean;
@@ -193,6 +185,29 @@ sealed interface Expression {
                 case EQUAL -> alike && l.equals(r);
                 case NOT_EQUAL -> alike && !l.equals(r);
                 default -> false;
+            };
+        }
+
+        private boolean exact(long a, long b) {
+            return switch (comparator) {
+                case EQUAL -> a == b;
+                case NOT_EQUAL -> a != b;
+                case LESS -> a < b;
+                case LESS_OR_EQUAL -> a <= b;
+                case GREATER -> a > b;
+                case GREATER_OR_EQUAL -> a >= b;
+            };
+        }
+
+        /** The Java operators, not {@code Double.compare}: -0.0 equals 0, and NaN is unordered. */
+        private boolean approximate(double a, double b) {
+            return switch (comparator) {
+                case EQUAL -> a == b;
+                case NOT_EQUAL -> a != b;
+                case LESS -> a < b;
+                case LESS_OR_EQUAL -> a <= b;
+                case GREATER -> a > b;
+                case GREATER_OR_EQUAL -> a >= b;
             };
         }
 

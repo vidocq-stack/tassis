@@ -283,6 +283,9 @@ blue.receiveNoWait();   // null: the red message stays on the queue for another 
 * A selector can refer to six header fields: `JMSDeliveryMode`, `JMSPriority`, `JMSMessageID`, `JMSTimestamp`, `JMSCorrelationID` and `JMSType`. Any other name that starts with `JMS`, except the `JMSX` and `JMS_` properties, is rejected. `JMSDeliveryMode` is compared with the strings `'PERSISTENT'` and `'NON_PERSISTENT'`.
 * Tassis checks types when the selector is given, where the literals make it possible: `weight > 'foo'` and `TRUE = 0` are invalid selectors. The type of a property is only known per message; a mismatch there makes the comparison false, or unknown inside an arithmetic expression.
 * A property keeps its own type in a selector: no property conversion applies.
+* Numbers compare as in Java: `-0.0` equals `0`, and NaN is neither equal to, smaller nor greater than any number, itself included; only `<>` is true of it. `x NOT BETWEEN a AND b` means `x < a OR x > b`, as the specification defines it, so it is false for NaN.
+* Exact literals are `long` values. A hexadecimal or octal literal may set the sign bit, as in Java: `0xFFFFFFFFFFFFFFFF` is `-1`. A decimal literal stays within the range of `long`.
+* Through `tassis:amqp://`, the broker reached evaluates the selector: another broker may answer differently on these cases.
 * `JMSXDeliveryCount` in a selector is the count of the delivery being considered: `JMSXDeliveryCount = 1` selects first deliveries only.
 
 [#listeners]

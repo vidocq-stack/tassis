@@ -391,23 +391,35 @@ final class SelectorParser {
         return value;
     }
 
-    /** Exact literals follow the Java integer syntax, approximate ones the Java floating-point syntax. */
+    /**
+     * Exact literals follow the Java integer syntax, approximate ones the Java floating-point
+     * syntax. As a Java {@code long} literal, a hexadecimal or octal one writes the 64 bits, the
+     * sign bit included; a decimal one stays within the signed range.
+     */
     private Literal number(String text, int at) throws InvalidSelectorException {
         try {
             String digits = text.startsWith("-") ? text.substring(1) : text;
-            String sign = text.startsWith("-") ? "-" : "";
+            boolean negative = text.startsWith("-");
             if (digits.startsWith("0x") || digits.startsWith("0X")) {
-                return new Literal(Long.parseLong(sign + withoutLongSuffix(digits.substring(2)), 16), Kind.NUMBER);
+                return bits(withoutLongSuffix(digits.substring(2)), 16, negative);
             }
             if (digits.chars().anyMatch(c -> ".eEfFdD".indexOf(c) >= 0)) {
                 return new Literal(Double.parseDouble(text), Kind.NUMBER);
             }
             digits = withoutLongSuffix(digits);
-            int radix = digits.length() > 1 && digits.startsWith("0") ? 8 : 10;
-            return new Literal(Long.parseLong(sign + digits, radix), Kind.NUMBER);
+            if (digits.length() > 1 && digits.startsWith("0")) {
+                return bits(digits, 8, negative);
+            }
+            // The sign is parsed with the digits: -9223372036854775808 has no positive half.
+            return new Literal(Long.parseLong(negative ? "-" + digits : digits), Kind.NUMBER);
         } catch (NumberFormatException e) {
             throw invalid("'" + quotable(text) + "' is not a number in the range of long or double", at);
         }
+    }
+
+    private static Literal bits(String digits, int radix, boolean negative) {
+        long value = Long.parseUnsignedLong(digits, radix);
+        return new Literal(negative ? -value : value, Kind.NUMBER);
     }
 
     private static String withoutLongSuffix(String digits) {

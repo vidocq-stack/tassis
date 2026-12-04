@@ -398,15 +398,15 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 
 - **Symptom**: `x = 0` rejects -0.0 and `x < 0` accepts it; `nan > 1000` and `nan = nan` are true. Artemis's answers were the same in the same probe, so this is a reading of §3.8.1.1 (Java numeric promotion) to confirm.
 - **Minimal repro**: `EdgeSemanticsTest.negativeZeroEqualsZero`, `notANumberIsNeitherEqualNorGreater`.
-- **Cause hypothesis**: `Expression.Comparison` orders approximate numbers with `Double.compare`, a total order, instead of the Java operators.
-- **Status**: open, reproduced; not fixed. Issue #29; its test is disabled.
+- **Cause**: `Expression.Comparison` ordered approximate numbers with `Double.compare`, a total order, instead of the Java operators.
+- **Status**: **fixed** (issue #29): the Java operators decide, so -0.0 equals 0 and NaN is unordered (only `<>` is true), even though Artemis answered otherwise. `EdgeSemanticsTest.notANumberOrdersWithNothing` covers the neighbouring cases.
 
 ## T-046 · 2026-12-03 · hexadecimal and octal literals with the sign bit set are refused
 
 - **Symptom**: `0xFFFFFFFFFFFFFFFF`, `0x8000000000000000` and `01777777777777777777777`, valid Java `long` literals, give `InvalidSelectorException`. Low severity; Artemis was not tried on these three.
 - **Minimal repro**: `EdgeSemanticsTest.hexadecimalAndOctalLiteralsCoverTheWholeLong`.
-- **Cause hypothesis**: `SelectorParser.number` uses `Long.parseLong`, signed, for radix 16 and 8.
-- **Status**: open, reproduced; not fixed. Issue #29; its test is disabled.
+- **Cause**: `SelectorParser.number` used `Long.parseLong`, signed, for radix 16 and 8.
+- **Status**: **fixed** (issue #29): hexadecimal and octal literals are parsed as 64 unsigned bits, then negated if signed, as Java does. `EdgeSemanticsTest.signedHexadecimalAndOctalLiteralsFollowJava`, `literalsBeyondALongAreRefused`.
 
 ## T-047 · 2026-12-03 · Qpid JMS cannot read an object message without an object
 
