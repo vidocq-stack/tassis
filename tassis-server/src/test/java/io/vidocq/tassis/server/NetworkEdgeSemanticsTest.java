@@ -365,10 +365,10 @@ class NetworkEdgeSemanticsTest {
         TassisBroker.named(broker).addUser(name, password);
 
         JMSSecurityException refused = assertThrows(JMSSecurityException.class,
-                () -> network.createConnection(name, password).close());
+                () -> network.createConnection(name, password));
         assertTrue(refused.getMessage().contains("512"), refused.getMessage());
         assertFalse(refused.getMessage().contains(password), refused.getMessage());
-        assertThrows(JMSSecurityRuntimeException.class, () -> network.createContext(name, password).close());
+        assertThrows(JMSSecurityRuntimeException.class, () -> network.createContext(name, password));
     }
 
     /** However long they are, past the largest AMQP frame the client accepts included. */
@@ -377,7 +377,7 @@ class NetworkEdgeSemanticsTest {
         String password = "p".repeat(300_000);
         TassisBroker.named(broker).addUser("bob", password);
 
-        assertThrows(JMSSecurityException.class, () -> network.createConnection("bob", password).close());
+        assertThrows(JMSSecurityException.class, () -> network.createConnection("bob", password));
     }
 
     /** The documented limit: 476 octets for both, less the length of the host name, here 127.0.0.1. */
@@ -389,7 +389,7 @@ class NetworkEdgeSemanticsTest {
 
         assertDoesNotThrow(() -> network.createContext(name, password).close());
         assertThrows(JMSSecurityRuntimeException.class,
-                () -> network.createContext(name, password + "p").close());
+                () -> network.createContext(name, password + "p"));
     }
 
     /** The limit counts the octets of the UTF-8, not the characters. */
@@ -399,7 +399,7 @@ class NetworkEdgeSemanticsTest {
         TassisBroker.named(broker).addUser("bob", password);
 
         JMSSecurityException refused = assertThrows(JMSSecurityException.class,
-                () -> network.createConnection("bob", password).close());
+                () -> network.createConnection("bob", password));
         assertTrue(refused.getMessage().contains("512"), refused.getMessage());
     }
 
@@ -408,7 +408,7 @@ class NetworkEdgeSemanticsTest {
     void credentialsHoldingANulAreRefused() {
         TassisBroker.named(broker).addUser("bob", "one\u0000two");
 
-        assertThrows(JMSSecurityException.class, () -> network.createConnection("bob", "one\u0000two").close());
+        assertThrows(JMSSecurityException.class, () -> network.createConnection("bob", "one\u0000two"));
     }
 
     /** TassisBroker.removeUser, usage "Authentication": open connections stay open after a change. */
