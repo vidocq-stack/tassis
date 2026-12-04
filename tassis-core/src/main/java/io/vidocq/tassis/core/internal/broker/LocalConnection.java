@@ -27,6 +27,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 /**
  * A connection to the broker of this JVM: what the {@link Broker} keeps for one client, and the
@@ -47,8 +48,17 @@ final class LocalConnection implements BrokerConnection {
     final Set<String> temporaryQueues = new HashSet<>();
     final Set<String> temporaryTopics = new HashSet<>();
 
-    LocalConnection(Broker broker) {
+    // Whether the credentials the connection was opened with are still accepted.
+    private final BooleanSupplier accepted;
+
+    LocalConnection(Broker broker, BooleanSupplier accepted) {
         this.broker = broker;
+        this.accepted = accepted;
+    }
+
+    @Override
+    public boolean credentialsStillAccepted() {
+        return accepted.getAsBoolean();
     }
 
     /**

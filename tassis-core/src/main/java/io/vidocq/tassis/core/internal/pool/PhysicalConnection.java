@@ -78,6 +78,14 @@ public final class PhysicalConnection {
         return link.isLost();
     }
 
+    /**
+     * Whether the broker still accepts the credentials the connection was opened with. It may
+     * take a round trip to a broker of the network: never ask under a lock.
+     */
+    public boolean credentialsStillAccepted() {
+        return link.credentialsStillAccepted();
+    }
+
     /** Closes the connection to the broker. */
     public void close() {
         link.close();

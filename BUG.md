@@ -433,8 +433,10 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 
 - **Symptom**: After a password change or `removeUser`, `pool.createContext(user, oldPassword)` succeeds, in the JVM and over the network, until the connection ages out (30 minutes by default, or longer while it is lent). The usage page says a wrong password is refused as without a pool.
 - **Minimal repro**: `PoolEdgeSemanticsTest.aPasswordThatNoLongerHoldsIsRefused`.
-- **Cause hypothesis**: The pool matches the credentials against those the connection was opened with. The broker documents that open connections stay open; lending one again may be judged a documentation limit.
-- **Status**: open, reproduced; not fixed. Issue #31; its test is disabled.
+- **Cause**: credentials are checked when a connection is opened only (`Users.check`, SASL), and the pool lent a kept connection of the same name and password without asking anything. The same held for a connection without credentials once the broker was secured, or after `allowAnonymous(false)`.
+- **Fix**: before lending a kept connection, the pool asks `BrokerConnection.credentialsStillAccepted()`, out of its lock, and opens another one if not. In the JVM `Users.check` returns the test. A Tassis server offers `tassis:credential-check` and answers in one round trip; it closes nothing. Tests: `PoolEdgeSemanticsTest`, `NetworkPoolTest`.
+- **Limit**: a third-party broker, or an older Tassis server, cannot be asked: only `pool.maxLifetime` bounds the delay.
+- **Status**: fixed 2026-12-04 for the broker of the JVM and the Tassis server. Issue #31.
 
 ## T-051 · 2026-12-03 · a very long pool duration overflows
 

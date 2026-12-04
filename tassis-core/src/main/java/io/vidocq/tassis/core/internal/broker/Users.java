@@ -27,6 +27,7 @@ import java.security.SecureRandom;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 
 /**
  * The user registry of a broker, and the check made when a client creates a
@@ -118,18 +119,23 @@ public final class Users {
      * Checks the credentials a connection is created with.
      *
      * @param name the user name, or {@code null} for a connection created without credentials
+     * @return whether what was accepted still is, asked at any later time at the cost of no
+     *         authentication: it is not once the broker would no longer take the same connection
+     *         without checking the password again. A password declared again, even unchanged,
+     *         counts as another.
      * @throws JMSSecurityException if the broker is secured and rejects them (§10.3)
      */
-    public void check(String name, String password) throws JMSSecurityException {
+    public BooleanSupplier check(String name, String password) throws JMSSecurityException {
         if (!secured) {
-            return;
+            // Nothing was checked: once secured, the broker only keeps those it takes unnamed.
+            return name == null ? () -> !secured || anonymousAllowed : () -> !secured;
         }
         if (name == null) {
             if (!anonymousAllowed) {
                 throw new JMSSecurityException(
                         "the broker " + broker + " accepts no connection without a user name and a password");
             }
-            return;
+            return () -> anonymousAllowed;
         }
         Credential declared = byName.get(name);
         // An unknown user is compared too, and answered in the same words as a wrong password.
@@ -138,5 +144,7 @@ public final class Users {
             throw new JMSSecurityException(
                     "the broker " + broker + " rejects the user name or the password given for " + name);
         }
+        // The very declaration that was matched: another one, or none, takes its place later.
+        return () -> byName.get(name) == declared;
     }
 }

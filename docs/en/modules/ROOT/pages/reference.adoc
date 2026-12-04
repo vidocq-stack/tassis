@@ -501,7 +501,8 @@ A `TassisServer` holds 256 connections at once, unless `maxConnections(int)` say
 
 `TassisConnectionPool` lends connections, bounds their number and their age: see xref:usage.adoc#pool[Pooling the connections]. What it does not do:
 
-* **It does not probe a connection before lending it.** A connection that is gone and not yet known to be is lent once: AMQP has no exchange every broker answers that would tell.
+* **It does not probe a connection before lending it**, except a Tassis server, which it asks about the credentials (see xref:usage.adoc#pool-credentials[Credentials]). With another broker, a connection that is gone and not yet known to be is lent once: AMQP has no exchange every broker answers that would tell.
+* **It cannot ask a third-party broker whether it still accepts the credentials of a connection**: only `maxLifetime` bounds the delay.
 * **It keeps no minimum of connections open**, and opens none ahead of need: it cannot know as whom.
 * **It does not take back a connection that is never given back**: it reports it, if asked to.
 * **Sessions are not pooled.** Whether they should be waits for the measurements of M12.

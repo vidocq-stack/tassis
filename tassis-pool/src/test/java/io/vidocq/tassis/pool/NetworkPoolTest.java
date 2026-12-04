@@ -21,14 +21,17 @@ package io.vidocq.tassis.pool;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.vidocq.tassis.core.TassisBroker;
 import io.vidocq.tassis.core.TassisConnectionFactory;
 import io.vidocq.tassis.server.TassisServer;
 import jakarta.jms.Connection;
 import jakarta.jms.JMSConsumer;
 import jakarta.jms.JMSContext;
 import jakarta.jms.JMSException;
+import jakarta.jms.JMSSecurityRuntimeException;
 import jakarta.jms.Message;
 import jakarta.jms.Session;
 import jakarta.jms.TemporaryQueue;
@@ -40,15 +43,22 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /**
  * The pool over a socket, which is what it is for: the Tassis client, a relay that counts the
@@ -65,6 +75,7 @@ class NetworkPoolTest {
         private final int serverPort;
         private final AtomicInteger accepted = new AtomicInteger();
         private final List<Socket> sockets = new CopyOnWriteArrayList<>();
+        private final Set<Socket> muted = ConcurrentHashMap.newKeySet();
 
         Relay(int serverPort) throws IOException {
             this.serverPort = serverPort;
@@ -92,26 +103,33 @@ class NetworkPoolTest {
                     sockets.add(client);
                     sockets.add(server);
                     accepted.incrementAndGet();
-                    Thread.ofVirtual().start(() -> pass(client, server));
-                    Thread.ofVirtual().start(() -> pass(server, client));
+                    Thread.ofVirtual().start(() -> pass(client, server, null));
+                    Thread.ofVirtual().start(() -> pass(server, client, client));
                 } catch (IOException closed) {
                     return;
                 }
             }
         }
 
-        private static void pass(Socket from, Socket to) {
+        private void pass(Socket from, Socket to, Socket mutable) {
             try (from; to) {
                 InputStream in = from.getInputStream();
                 OutputStream out = to.getOutputStream();
                 byte[] octets = new byte[8_192];
                 for (int read = in.read(octets); read >= 0; read = in.read(octets)) {
-                    out.write(octets, 0, read);
-                    out.flush();
+                    if (mutable == null || !muted.contains(mutable)) {
+                        out.write(octets, 0, read);
+                        out.flush();
+                    }
                 }
             } catch (IOException over) {
                 // one side is gone: the try closes the other
             }
+        }
+
+        /** Stops passing on what the server says, on the connections open now. */
+        void mute() {
+            muted.addAll(sockets);
         }
 
         /** Cuts every connection that goes through, as a network that fails does. */
@@ -155,6 +173,104 @@ class NetworkPoolTest {
             assertTrue(System.nanoTime() < deadline, what);
             Thread.sleep(20);
         }
+    }
+
+    // BUG.md T-050: the pool asks a Tassis server whether the credentials of a kept connection hold.
+
+    @Test
+    void aChangedPasswordIsRefused() {
+        TassisBroker.named(broker).addUser("bob", "one");
+        pool.createContext("bob", "one").close();
+        TassisBroker.named(broker).addUser("bob", "two");
+
+        assertThrows(JMSSecurityRuntimeException.class, () -> pool.createContext("bob", "one"));
+        assertEquals(0, pool.size());
+        pool.createContext("bob", "two").close();
+    }
+
+    @Test
+    void aRemovedUserIsRefused() {
+        TassisBroker.named(broker).addUser("bob", "one");
+        pool.createContext("bob", "one").close();
+        TassisBroker.named(broker).removeUser("bob");
+
+        assertThrows(JMSSecurityRuntimeException.class, () -> pool.createContext("bob", "one"));
+    }
+
+    @Test
+    void anAnonymousConnectionIsRefusedOnceTheBrokerIsSecured() {
+        pool.createContext().close();
+        TassisBroker.named(broker).addUser("bob", "one");
+
+        assertThrows(JMSSecurityRuntimeException.class, pool::createContext);
+    }
+
+    @Test
+    void anAnonymousConnectionIsRefusedOnceAnonymousIsNoLongerAllowed() {
+        TassisBroker.named(broker).addUser("bob", "one").allowAnonymous(true);
+        pool.createContext().close();
+        TassisBroker.named(broker).allowAnonymous(false);
+
+        assertThrows(JMSSecurityRuntimeException.class, pool::createContext);
+    }
+
+    @Test
+    void theConnectionOfAnotherUserIsStillTheOneLent() {
+        TassisBroker.named(broker).addUser("bob", "one").addUser("alice", "a");
+        pool.createContext("alice", "a").close();
+        TassisBroker.named(broker).addUser("bob", "two");
+
+        pool.createContext("alice", "a").close();
+        assertEquals(1, relay.accepted());
+    }
+
+    /** The server closes nothing: a connection already open outlives its user. */
+    @Test
+    void aLentConnectionOutlivesItsUser() {
+        TassisBroker.named(broker).addUser("bob", "one");
+        try (JMSContext context = pool.createContext("bob", "one")) {
+            TassisBroker.named(broker).removeUser("bob");
+
+            context.createProducer().send(context.createQueue("orders"), "still here");
+            assertEquals("still here",
+                    context.createConsumer(context.createQueue("orders")).receiveBody(String.class, SOON));
+        }
+        assertThrows(JMSSecurityRuntimeException.class, () -> pool.createContext("bob", "one"));
+    }
+
+    @Test
+    void noneOfManyBorrowersIsLentARevokedConnection() throws Exception {
+        TassisBroker.named(broker).addUser("bob", "one");
+        JMSContext first = pool.createContext("bob", "one");
+        pool.createContext("bob", "one").close();
+        first.close();
+        TassisBroker.named(broker).addUser("bob", "two");
+
+        try (ExecutorService borrowers = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<?>> attempts = new ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                attempts.add(borrowers.submit(() -> assertThrows(JMSSecurityRuntimeException.class,
+                        () -> pool.createContext("bob", "one"))));
+            }
+            for (Future<?> attempt : attempts) {
+                attempt.get();
+            }
+        }
+        assertEquals(0, pool.size());
+    }
+
+    /** A server that does not answer the question cannot vouch for the connection: another is opened. */
+    @Test
+    @Timeout(40)
+    void aConnectionTheServerDoesNotVouchForInTimeIsReplaced() {
+        pool.createContext().close();
+        relay.mute();
+
+        try (JMSContext context = pool.createContext()) {
+            context.createProducer().send(context.createQueue("orders"), "on a new connection");
+        }
+        assertEquals(2, relay.accepted());
+        assertEquals(1, pool.size());
     }
 
     @Test

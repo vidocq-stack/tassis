@@ -366,8 +366,7 @@ public final class Broker {
      */
     public BrokerConnection connect(String userName, String password) throws JMSSecurityException {
         // Before anything is kept for the client: a rejected one leaves no trace.
-        users.check(userName, password);
-        return new LocalConnection(this);
+        return new LocalConnection(this, users.check(userName, password));
     }
 
     /** Wakes the receives of the connection's consumers, for what changed for all of them. Under the lock. */

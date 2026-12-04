@@ -325,6 +325,17 @@ public interface BrokerConnection {
     }
 
     /**
+     * Whether the broker still accepts the credentials the connection was opened with: what a
+     * pool asks before it lends a kept connection to a new borrower. Nobody is authenticated
+     * again, and the connection stays open whatever the answer. A broker of the network is asked,
+     * which takes one round trip; one that has no way to be asked answers {@code true}, and one
+     * that does not answer in time {@code false}.
+     */
+    default boolean credentialsStillAccepted() {
+        return true;
+    }
+
+    /**
      * Says who to tell if the connection is lost: the broker went away, or stopped answering.
      * Every request then fails, and the waits for a message end. The listener is called once,
      * from a thread of the transport that holds no lock. A broker of this JVM is never lost.

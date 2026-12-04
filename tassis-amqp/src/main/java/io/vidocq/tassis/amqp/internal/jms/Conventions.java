@@ -45,6 +45,16 @@ public final class Conventions {
      * so a Tassis server says that it does.
      */
     public static final Symbol FLOW_ECHO = Symbol.of("tassis:flow-echo");
+    /**
+     * Offered by a broker that can be asked whether it still accepts the credentials of a
+     * connection: a Tassis server. The question is a session flow that asks for an echo and has
+     * the property {@link #CREDENTIALS_CHECK}; the answer has the property
+     * {@link #CREDENTIALS_REVOKED} if they are no longer accepted, and nothing more otherwise.
+     * Whoever does not know these names neither sends nor receives them.
+     */
+    public static final Symbol CREDENTIAL_CHECK = Symbol.of("tassis:credential-check");
+    public static final Symbol CREDENTIALS_CHECK = Symbol.of("tassis:credentials-check");
+    public static final Symbol CREDENTIALS_REVOKED = Symbol.of("tassis:credentials-revoked");
     /** The property of an open that says the connection is about to be refused. */
     public static final Symbol CONNECTION_ESTABLISHMENT_FAILED = Symbol.of("amqp:connection-establishment-failed");
 

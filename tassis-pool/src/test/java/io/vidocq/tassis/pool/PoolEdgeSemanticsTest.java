@@ -20,18 +20,25 @@
 package io.vidocq.tassis.pool;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import io.vidocq.tassis.core.TassisBroker;
 import io.vidocq.tassis.core.TassisConnectionFactory;
+import jakarta.jms.JMSContext;
 import jakarta.jms.JMSSecurityRuntimeException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
-/** BUG.md T-050 and T-051. */
+/** BUG.md T-050 and T-051. The network side of T-050 is in {@code NetworkPoolTest}. */
 @Timeout(value = 20, unit = TimeUnit.SECONDS)
 class PoolEdgeSemanticsTest {
 
@@ -39,7 +46,6 @@ class PoolEdgeSemanticsTest {
 
     /** usage "Credentials": a wrong password is refused by the broker as without a pool (§6.1.1). */
     @Test
-    @Disabled("T-050 (#31): open, see BUG.md")
     void aPasswordThatNoLongerHoldsIsRefused() {
         TassisBroker.named(broker).addUser("bob", "one");
         try (TassisConnectionPool pool = TassisConnectionPool.over(new TassisConnectionFactory(broker)).build()) {
@@ -48,6 +54,91 @@ class PoolEdgeSemanticsTest {
 
             assertThrows(JMSSecurityRuntimeException.class, () -> pool.createContext("bob", "one"));
         }
+    }
+
+    @Test
+    void aRemovedUserIsRefusedAndItsConnectionDropped() {
+        TassisBroker.named(broker).addUser("bob", "one");
+        try (TassisConnectionPool pool = pool()) {
+            pool.createContext("bob", "one").close();
+            TassisBroker.named(broker).removeUser("bob");
+
+            assertThrows(JMSSecurityRuntimeException.class, () -> pool.createContext("bob", "one"));
+            assertEquals(0, pool.size());
+        }
+    }
+
+    /** A connection opened while the broker asked for nothing does not survive the first declaration. */
+    @Test
+    void anAnonymousConnectionIsRefusedOnceTheBrokerIsSecured() {
+        try (TassisConnectionPool pool = pool()) {
+            pool.createContext().close();
+            TassisBroker.named(broker).addUser("bob", "one");
+
+            assertThrows(JMSSecurityRuntimeException.class, pool::createContext);
+        }
+    }
+
+    @Test
+    void anAnonymousConnectionIsRefusedOnceAnonymousIsNoLongerAllowed() {
+        TassisBroker.named(broker).addUser("bob", "one").allowAnonymous(true);
+        try (TassisConnectionPool pool = pool()) {
+            pool.createContext().close();
+            TassisBroker.named(broker).allowAnonymous(false);
+
+            assertThrows(JMSSecurityRuntimeException.class, pool::createContext);
+        }
+    }
+
+    /** Names the open broker never checked are checked once it is secured. */
+    @Test
+    void credentialsAcceptedByAnOpenBrokerAreRefusedOnceItIsSecured() {
+        try (TassisConnectionPool pool = pool()) {
+            pool.createContext("eve", "anything").close();
+            TassisBroker.named(broker).addUser("bob", "one");
+
+            assertThrows(JMSSecurityRuntimeException.class, () -> pool.createContext("eve", "anything"));
+        }
+    }
+
+    @Test
+    void theNewPasswordAndTheSameDeclaredAgainAreAccepted() {
+        TassisBroker.named(broker).addUser("bob", "one");
+        try (TassisConnectionPool pool = pool()) {
+            pool.createContext("bob", "one").close();
+            TassisBroker.named(broker).addUser("bob", "one");
+            assertDoesNotThrow(() -> pool.createContext("bob", "one").close());
+            TassisBroker.named(broker).addUser("bob", "two");
+            assertDoesNotThrow(() -> pool.createContext("bob", "two").close());
+        }
+    }
+
+    @Test
+    void noneOfManyBorrowersIsLentARevokedConnection() throws Exception {
+        TassisBroker.named(broker).addUser("bob", "one");
+        try (TassisConnectionPool pool = pool();
+                ExecutorService borrowers = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<JMSContext> lent = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                lent.add(pool.createContext("bob", "one"));
+            }
+            lent.forEach(JMSContext::close);
+            TassisBroker.named(broker).addUser("bob", "two");
+
+            List<Future<?>> attempts = new ArrayList<>();
+            for (int i = 0; i < 16; i++) {
+                attempts.add(borrowers.submit(() -> assertThrows(JMSSecurityRuntimeException.class,
+                        () -> pool.createContext("bob", "one"))));
+            }
+            for (Future<?> attempt : attempts) {
+                attempt.get();
+            }
+            assertEquals(0, pool.size());
+        }
+    }
+
+    private TassisConnectionPool pool() {
+        return TassisConnectionPool.over(new TassisConnectionFactory(broker)).build();
     }
 
     /** A duration the settings accept builds a pool, or is refused as a setting. */
