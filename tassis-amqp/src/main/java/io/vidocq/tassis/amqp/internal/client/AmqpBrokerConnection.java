@@ -944,18 +944,19 @@ public final class AmqpBrokerConnection implements BrokerConnection {
      * answer that comes later is taken as it would have been.
      */
     private boolean awaitQuietly(BooleanSupplier said) {
-        long deadline = System.nanoTime() + ANSWER_TIME_OUT_NANOS;
+        long remaining = ANSWER_TIME_OUT_NANOS;
         boolean interrupted = false;
         try {
             while (!said.getAsBoolean()) {
-                long remaining = deadline - System.nanoTime();
                 if (lost != null || wire.ended || closed || remaining <= 0) {
                     return false;
                 }
+                long before = System.nanoTime();
                 try {
-                    changed.awaitNanos(remaining);
-                } catch (InterruptedException e) {
+                    remaining = changed.awaitNanos(remaining);
+                } catch (InterruptedException _) {
                     interrupted = true;
+                    remaining -= System.nanoTime() - before;
                 }
             }
             return true;

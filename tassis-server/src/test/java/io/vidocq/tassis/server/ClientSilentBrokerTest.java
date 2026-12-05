@@ -19,6 +19,7 @@
  */
 package io.vidocq.tassis.server;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -70,7 +71,7 @@ class ClientSilentBrokerTest {
 
     @Test
     void aConsumerCloses() throws Exception {
-        against((consumer, answer) -> consumer.close());
+        against((consumer, answer) -> assertDoesNotThrow(consumer::close));
     }
 
     @Test
@@ -119,7 +120,7 @@ class ClientSilentBrokerTest {
     private static void closeQuietly(Connection connection) {
         try {
             connection.close();
-        } catch (jakarta.jms.JMSException lost) {
+        } catch (jakarta.jms.JMSException _) {
             // The connection was cut on purpose.
         }
     }
@@ -133,7 +134,7 @@ class ClientSilentBrokerTest {
             Frame frame;
             try {
                 frame = wire.next();
-            } catch (SocketTimeoutException quiet) {
+            } catch (SocketTimeoutException _) {
                 // The client says nothing for a while: the broker stays.
                 continue;
             }
