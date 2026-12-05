@@ -1394,9 +1394,8 @@ public final class AmqpBrokerConnection implements BrokerConnection {
         }
     }
 
-    /** Under the lock. */
-    private void commitInTransaction(List<byte[]> messages, Collection<? extends Delivery> consumed)
-            throws JMSException {
+    /** Under the lock. Attaches the link to the coordinator, unless there is one. */
+    private void attachCoordinator() throws JMSException {
         // Attaching waits for the broker, and so lets other commits in: only one of them attaches.
         await(() -> !coordinatorAttaching);
         if (coordinator != null && coordinator.detached && declaredAhead != null) {
@@ -1413,6 +1412,12 @@ public final class AmqpBrokerConnection implements BrokerConnection {
                 changed.signalAll();
             }
         }
+    }
+
+    /** Under the lock. */
+    private void commitInTransaction(List<byte[]> messages, Collection<? extends Delivery> consumed)
+            throws JMSException {
+        attachCoordinator();
         Binary transaction = takeDeclaredAhead();
         if (transaction == null) {
             transaction = declare();
@@ -2080,10 +2085,7 @@ public final class AmqpBrokerConnection implements BrokerConnection {
          * @param awaited the listening period the message is for, or a negative number for a receive
          */
         private AmqpDelivery next(Long deadline, long awaited) throws JMSException {
-            while (true) {
-                if (closed || AmqpBrokerConnection.this.closed) {
-                    return null;
-                }
+            while (!closed && !AmqpBrokerConnection.this.closed) {
                 if (detached) {
                     if (ended) {
                         throw endedByBroker();
@@ -2093,47 +2095,76 @@ public final class AmqpBrokerConnection implements BrokerConnection {
                 checkUsable();
                 if (awaited >= 0 && (!listening || period != awaited)) {
                     // The listener this was for is gone: what came for it goes back.
-                    drain();
-                    awaitQuietly(() -> !draining || detached);
-                    if (release()) {
-                        sync();
-                    }
+                    giveBackArrived();
                     return null;
                 }
-                if (started && givingBack == 0) {
-                    AmqpDelivery ready = ready();
-                    if (ready != null) {
-                        if (prefetch > 1) {
-                            // Before the application is out of them: it should not have to wait.
-                            grant();
-                        }
-                        return ready;
-                    }
-                    grant();
+                AmqpDelivery ready = readyOrGrant();
+                if (ready != null) {
+                    return ready;
                 }
-                try {
-                    if (deadline == null) {
-                        changed.await();
-                        continue;
-                    }
-                    long remaining = deadline - System.nanoTime();
-                    if (remaining > 0) {
-                        changed.awaitNanos(remaining);
-                        continue;
-                    }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new JMSException("interrupted while waiting for a message");
+                if (!awaitChange(deadline)) {
+                    return lastCall();
                 }
-                // Out of time. The broker is asked to send what it has now or to say it has
-                // nothing: a message that was on its way is not left behind.
-                drain();
-                awaitQuietly(() -> !draining || detached);
-                checkUsable();
-                if (ended && !closed) {
-                    throw endedByBroker();
+            }
+            return null;
+        }
+
+        /** The next message that has come, if any may be delivered now; if none, asks for one. */
+        private AmqpDelivery readyOrGrant() {
+            if (!started || givingBack != 0) {
+                return null;
+            }
+            AmqpDelivery ready = ready();
+            // With a prefetch, before the application is out of them: it should not have to wait.
+            if (ready == null || prefetch > 1) {
+                grant();
+            }
+            return ready;
+        }
+
+        /**
+         * Waits until something changes or the deadline passes.
+         *
+         * @return {@code false}, without waiting, once the deadline has passed
+         */
+        private boolean awaitChange(Long deadline) throws JMSException {
+            try {
+                if (deadline == null) {
+                    changed.await();
+                    return true;
                 }
-                return started && !closed && !detached && givingBack == 0 ? ready() : null;
+                long remaining = deadline - System.nanoTime();
+                if (remaining > 0) {
+                    changed.awaitNanos(remaining);
+                    return true;
+                }
+                return false;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new JMSException("interrupted while waiting for a message");
+            }
+        }
+
+        /**
+         * Out of time. The broker is asked to send what it has now or to say it has nothing:
+         * a message that was on its way is not left behind.
+         */
+        private AmqpDelivery lastCall() throws JMSException {
+            drain();
+            awaitQuietly(() -> !draining || detached);
+            checkUsable();
+            if (ended && !closed) {
+                throw endedByBroker();
+            }
+            return started && !closed && !detached && givingBack == 0 ? ready() : null;
+        }
+
+        /** Stops the broker sending, and gives back what no application has seen. */
+        private void giveBackArrived() {
+            drain();
+            awaitQuietly(() -> !draining || detached);
+            if (release()) {
+                sync();
             }
         }
 
@@ -2198,11 +2229,7 @@ public final class AmqpBrokerConnection implements BrokerConnection {
                     if (prefetch > 1 && !detached) {
                         // What came ahead for the listener goes back now: its dispatcher may
                         // never ask again, and nobody else would give it back before a close.
-                        drain();
-                        awaitQuietly(() -> !draining || detached);
-                        if (release()) {
-                            sync();
-                        }
+                        giveBackArrived();
                     }
                 }
                 return period;

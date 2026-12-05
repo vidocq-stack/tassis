@@ -53,6 +53,7 @@ import jakarta.jms.Connection;
 import jakarta.jms.IllegalStateException;
 import jakarta.jms.JMSException;
 import jakarta.jms.MessageConsumer;
+import jakarta.jms.Message;
 import jakarta.jms.MessageProducer;
 import jakarta.jms.Session;
 import java.io.IOException;
@@ -151,7 +152,8 @@ class ClientEndedLinkTest {
             Session session = connection.createSession();
             MessageProducer producer = session.createProducer(session.createQueue("q"));
 
-            assertThrows(JMSException.class, () -> producer.send(session.createTextMessage("lost with the link")));
+            Message lost = session.createTextMessage("lost with the link");
+            assertThrows(JMSException.class, () -> producer.send(lost));
             producer.send(session.createTextMessage("by another link"));
         });
     }
