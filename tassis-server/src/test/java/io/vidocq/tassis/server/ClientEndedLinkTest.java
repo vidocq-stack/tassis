@@ -78,7 +78,9 @@ class ClientEndedLinkTest {
 
     /** Which link of the client the broker ends, once, when it is first used. */
     private enum Ends {
-        CONSUMER, CONSUMER_WITHOUT_A_REASON, SENDER, COORDINATOR
+        CONSUMER, CONSUMER_WITHOUT_A_REASON, SENDER, COORDINATOR,
+        /** The coordinator again, over the transaction asked for ahead, left unanswered. */
+        COORDINATOR_BEFORE_DECLARING_AHEAD
     }
 
     private interface Client {
@@ -169,12 +171,35 @@ class ClientEndedLinkTest {
         });
     }
 
+    @Test
+    void aTransactionAskedForAheadOnTheEndedLinkIsNotWaitedFor() throws Exception {
+        CompletableFuture<Void> answered = new CompletableFuture<>();
+        against(Ends.COORDINATOR_BEFORE_DECLARING_AHEAD, answered, connection -> {
+            Session session = connection.createSession(Session.SESSION_TRANSACTED);
+            MessageProducer producer = session.createProducer(session.createQueue("q"));
+            producer.send(session.createTextMessage("one"));
+            producer.send(session.createTextMessage("two"));
+            session.commit();
+            // The client has answered the detach: it knows the link is gone.
+            answered.get(10, TimeUnit.SECONDS);
+
+            producer.send(session.createTextMessage("three"));
+            producer.send(session.createTextMessage("four"));
+            session.commit();
+        });
+    }
+
     private static void against(Ends ends, Client client) throws Exception {
+        against(ends, new CompletableFuture<>(), client);
+    }
+
+    /** @param answered completed when the client answers the end of a link */
+    private static void against(Ends ends, CompletableFuture<Void> answered, Client client) throws Exception {
         try (ServerSocket listening = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
                 ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             CompletableFuture<Void> broker = CompletableFuture.runAsync(() -> {
                 try (Wire wire = new Wire(listening.accept())) {
-                    serve(wire, ends);
+                    serve(wire, ends, answered);
                 } catch (Exception e) {
                     throw new java.lang.IllegalStateException(e);
                 }
@@ -189,12 +214,13 @@ class ClientEndedLinkTest {
     }
 
     /** Accepts all the client asks, but for ending one of its links once. */
-    private static void serve(Wire wire, Ends ends) throws Exception {
+    private static void serve(Wire wire, Ends ends, CompletableFuture<Void> answered) throws Exception {
         welcome(wire);
         AtomicBoolean ended = new AtomicBoolean();
         Long relay = null;
         Long coordinator = null;
         Long consumer = null;
+        int declared = 0;
         while (true) {
             Frame frame = wire.next();
             Object body = frame.body();
@@ -218,12 +244,21 @@ class ClientEndedLinkTest {
             } else if (body instanceof Transfer transfer) {
                 boolean toCoordinator = coordinator != null && coordinator == transfer.handle();
                 Long link = toCoordinator ? coordinator : relay;
-                if (ends == (toCoordinator ? Ends.COORDINATOR : Ends.SENDER) && ended.compareAndSet(false, true)) {
+                boolean declare = toCoordinator && declares(frame);
+                if (declare) {
+                    declared++;
+                }
+                if (ends == Ends.COORDINATOR_BEFORE_DECLARING_AHEAD && declare && declared == 2
+                        && ended.compareAndSet(false, true)) {
+                    end(wire, link, true);
+                } else if (ends == (toCoordinator ? Ends.COORDINATOR : Ends.SENDER) && ended.compareAndSet(false, true)) {
                     end(wire, link, true);
                 } else {
-                    Object state = toCoordinator && declares(frame) ? new Declared(Binary.of(1)) : new Accepted();
+                    Object state = declare ? new Declared(Binary.of(1)) : new Accepted();
                     wire.send(new Disposition(true, transfer.deliveryId(), null, true, state, null));
                 }
+            } else if (body instanceof Detach) {
+                answered.complete(null);
             } else if (body instanceof Close) {
                 wire.send(new Close(null));
                 return;
