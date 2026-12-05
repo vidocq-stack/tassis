@@ -144,6 +144,9 @@ public final class AmqpBrokerConnection implements BrokerConnection {
     private static final int GOODBYE_TIME_OUT = 200;
     /** How long the client waits for the broker to answer its close before it closes the socket. */
     private static final long CLOSE_TIME_OUT = 5_000;
+    // How long a broker is given to answer what nothing depends on: a drain, an echo, the
+    // detach of a link that is done with.
+    private static final long ANSWER_TIME_OUT_NANOS = TimeUnit.SECONDS.toNanos(5);
     // How long a transaction asked for ahead of its commit is still used.
     private static final long DECLARED_AHEAD_FOR_NANOS = TimeUnit.SECONDS.toNanos(1);
     /** The session window the client grants and assumes: how many transfer frames (§2.5.6). */
@@ -933,15 +936,34 @@ public final class AmqpBrokerConnection implements BrokerConnection {
         }
     }
 
-    /** Like {@link #await}, for what must not fail: returns false if the connection is no longer there. */
+    /**
+     * Like {@link #await}, for what must not fail and nothing depends on: gives up, and
+     * returns false, if the connection is no longer there or the broker does not answer in
+     * time. A connection can stand and say nothing, and {@code receive(long)} and
+     * {@code close} are not to last until it is given up. What was asked stays asked: an
+     * answer that comes later is taken as it would have been.
+     */
     private boolean awaitQuietly(BooleanSupplier said) {
-        while (!said.getAsBoolean()) {
-            if (lost != null || wire.ended || closed) {
-                return false;
+        long deadline = System.nanoTime() + ANSWER_TIME_OUT_NANOS;
+        boolean interrupted = false;
+        try {
+            while (!said.getAsBoolean()) {
+                long remaining = deadline - System.nanoTime();
+                if (lost != null || wire.ended || closed || remaining <= 0) {
+                    return false;
+                }
+                try {
+                    changed.awaitNanos(remaining);
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
             }
-            changed.awaitUninterruptibly();
+            return true;
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
-        return true;
     }
 
     /**
@@ -991,16 +1013,27 @@ public final class AmqpBrokerConnection implements BrokerConnection {
         return reply.attach;
     }
 
-    /** Detaches a link and returns what the broker has against it, or {@code null}. Under the lock. */
+    /**
+     * Detaches a link and returns what the broker has against it, or {@code null}. Under the
+     * lock. Waits for the broker as long as the connection stands: the caller says what was
+     * done.
+     */
     private AmqpError detach(long handle, boolean closing) {
         if (lost != null || wire.ended) {
             return null;
         }
+        Reply reply = sendDetach(handle, closing);
+        while (!reply.done && lost == null && !wire.ended && !closed) {
+            changed.awaitUninterruptibly();
+        }
+        return reply.error;
+    }
+
+    private Reply sendDetach(long handle, boolean closing) {
         Reply reply = new Reply();
         detaching.put(handle, reply);
         send(new Detach(handle, closing, null));
-        awaitQuietly(() -> reply.done);
-        return reply.error;
+        return reply;
     }
 
     private SenderLink attachSender(String name, Object target) throws JMSException {
@@ -2199,7 +2232,10 @@ public final class AmqpBrokerConnection implements BrokerConnection {
             AmqpBrokerConnection.this.unsettled.values().removeIf(delivery -> delivery.link == this);
             unsettled = 0;
             // A durable subscription outlives its link: detached, not closed (§2.6.6).
-            detach(handle, !durable);
+            if (lost == null && !wire.ended) {
+                Reply reply = sendDetach(handle, !durable);
+                awaitQuietly(() -> reply.done);
+            }
             changed.signalAll();
         }
     }

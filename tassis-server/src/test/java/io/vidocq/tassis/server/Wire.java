@@ -240,4 +240,23 @@ final class Wire implements AutoCloseable {
     public void close() throws IOException {
         socket.close();
     }
+
+    /**
+     * Opens a connection of a client as a broker would, up to its session: SASL, open and
+     * begin. What the client attaches and sends next is the test's to answer.
+     */
+    void openAsBroker() throws Exception {
+        assertEquals(ProtocolHeader.SASL, header());
+        write(ProtocolHeader.SASL.octets());
+        send(Frame.sasl(new SaslMechanisms(List.of(Symbol.of("ANONYMOUS")))));
+        expect(SaslInit.class);
+        send(Frame.sasl(new SaslOutcome(0, null)));
+        assertEquals(ProtocolHeader.AMQP, header());
+        write(ProtocolHeader.AMQP.octets());
+        expect(Open.class);
+        expect(Begin.class);
+        send(new Open("broker", null, MAX_FRAME_SIZE, 0, null, null, null,
+                List.of(Symbol.of("ANONYMOUS-RELAY")), null, null));
+        send(new Begin(0, 0L, 1000L, 1000L, null, null, null, null));
+    }
 }

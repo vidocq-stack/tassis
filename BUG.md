@@ -482,7 +482,7 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 - **Symptom**: no octet goes either way and nothing is closed: `receive(1000)` and `receiveNoWait()` throw only after about 120 s, when the client gives the broker up (twice its idle time-out). `consumer.close()`, `session.close()` and `connection.close()` also return only then. Everything does end, and the exception listener is told. Apache Qpid JMS was also still blocked after 15 s, in `receive(1000)` and in `close()` (not measured further).
 - **Minimal repro**: `ArtemisFreezeTest.aReceiveWithATimeoutDoesNotOutlastItByMuchOnAFrozenConnection`; durations in the output of `ArtemisFreezeTest.everyBlockingCallEndsOnAFrozenConnection`.
 - **Cause** (established by reading): once out of time, `ReceiverLink.next` drains the link and waits for the answer with no deadline (`awaitQuietly`); `close` does the same, so the 5 s `CLOSE_TIME_OUT` is never reached.
-- **Status**: open, reproduced; not fixed; its test is disabled. Low: whether a time-out should bound the drain is a design choice.
+- **Status**: fixed 2026-12-05. A broker is given 5 s to answer a drain, an echo and the detach of a link that is done with; what comes later is taken as it would have been. So `receive(1000)` ends within about 6 s on a frozen connection and `consumer.close()` within about 10 s. Deleting a temporary destination and `unsubscribe` still wait for the broker. `ClientSilentBrokerTest`.
 
 ## T-057 · 2026-12-04 · a consumer whose link the broker ends is dead in silence
 

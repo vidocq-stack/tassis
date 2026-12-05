@@ -38,7 +38,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -210,9 +209,8 @@ class ArtemisFreezeTest {
 
     /**
      * {@code MessageConsumer.receive(long)}: the call "blocks until a message arrives, the timeout
-     * expires, or this message consumer is closed".
+     * expires, or this message consumer is closed" (BUG.md T-056).
      */
-    @Disabled("BUG.md T-056")
     @Test
     void aReceiveWithATimeoutDoesNotOutlastItByMuchOnAFrozenConnection() throws Exception {
         try (FaultProxy proxy = new FaultProxy(PORT)) {

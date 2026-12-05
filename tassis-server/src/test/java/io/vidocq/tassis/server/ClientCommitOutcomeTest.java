@@ -28,21 +28,15 @@ import io.vidocq.tassis.amqp.internal.messaging.Accepted;
 import io.vidocq.tassis.amqp.internal.messaging.AmqpMessage;
 import io.vidocq.tassis.amqp.internal.messaging.AmqpValue;
 import io.vidocq.tassis.amqp.internal.messaging.Rejected;
-import io.vidocq.tassis.amqp.internal.security.SaslInit;
-import io.vidocq.tassis.amqp.internal.security.SaslMechanisms;
-import io.vidocq.tassis.amqp.internal.security.SaslOutcome;
 import io.vidocq.tassis.amqp.internal.transactions.Declared;
 import io.vidocq.tassis.amqp.internal.transactions.Discharge;
 import io.vidocq.tassis.amqp.internal.transport.AmqpError;
 import io.vidocq.tassis.amqp.internal.transport.Attach;
-import io.vidocq.tassis.amqp.internal.transport.Begin;
 import io.vidocq.tassis.amqp.internal.transport.Close;
 import io.vidocq.tassis.amqp.internal.transport.Detach;
 import io.vidocq.tassis.amqp.internal.transport.Disposition;
 import io.vidocq.tassis.amqp.internal.transport.Flow;
 import io.vidocq.tassis.amqp.internal.transport.Frame;
-import io.vidocq.tassis.amqp.internal.transport.Open;
-import io.vidocq.tassis.amqp.internal.transport.ProtocolHeader;
 import io.vidocq.tassis.amqp.internal.transport.Transfer;
 import io.vidocq.tassis.amqp.internal.types.Binary;
 import io.vidocq.tassis.amqp.internal.types.Symbol;
@@ -233,18 +227,7 @@ class ClientCommitOutcomeTest {
 
     /** Stands for the broker until the client closes the connection, or until it hangs up. */
     private static void serve(Wire wire, FakeBroker state, Behaviour behaviour) throws Exception {
-        assertEquals(ProtocolHeader.SASL, wire.header());
-        wire.write(ProtocolHeader.SASL.octets());
-        wire.send(Frame.sasl(new SaslMechanisms(List.of(Symbol.of("ANONYMOUS")))));
-        wire.expect(SaslInit.class);
-        wire.send(Frame.sasl(new SaslOutcome(0, null)));
-        assertEquals(ProtocolHeader.AMQP, wire.header());
-        wire.write(ProtocolHeader.AMQP.octets());
-        wire.expect(Open.class);
-        wire.expect(Begin.class);
-        wire.send(new Open("broker", null, Wire.MAX_FRAME_SIZE, 0, null, null, null,
-                List.of(Symbol.of("ANONYMOUS-RELAY")), null, null));
-        wire.send(new Begin(0, 0L, 1000L, 1000L, null, null, null, null));
+        wire.openAsBroker();
         Long coordinator = null;
         while (true) {
             Frame frame = wire.next();
