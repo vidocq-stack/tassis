@@ -21,6 +21,7 @@ package io.vidocq.tassis.interop;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -48,7 +49,6 @@ import org.apache.activemq.artemis.core.settings.impl.AddressFullMessagePolicy;
 import org.apache.activemq.artemis.core.settings.impl.AddressSettings;
 import org.apache.activemq.artemis.spi.core.security.ActiveMQSecurityManager;
 import org.apache.qpid.jms.JmsConnectionFactory;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Timeout;
@@ -207,7 +207,6 @@ class ArtemisLimitsTest {
 
     // ---- a link ended by the broker ---------------------------------------------------
 
-    @Disabled("BUG.md T-057")
     @ParameterizedTest
     @EnumSource(Client.class)
     void aReceiveOnAQueueTheBrokerDeletesSaysSo(Client client) throws Exception {
@@ -229,12 +228,12 @@ class ArtemisLimitsTest {
             report("queue deleted under a consumer", client, "receive() " + waiting.outcome() + "; next receive(2000) "
                     + next.outcome() + "; exception listener told: " + told.isDone());
             // Null is what a closed consumer returns, and nobody closed this one.
-            assertTrue(waiting.failure() != null || next.failure() != null || told.isDone(),
-                    "nothing says the consumer is dead: next receive(2000) " + next.outcome());
+            assertInstanceOf(JMSException.class, waiting.failure(), waiting.outcome());
+            assertTrue(waiting.failure().getMessage().contains("amqp:resource-deleted"), waiting.outcome());
+            assertInstanceOf(jakarta.jms.IllegalStateException.class, next.failure(), next.outcome());
         }
     }
 
-    @Disabled("BUG.md T-057")
     @ParameterizedTest
     @EnumSource(Client.class)
     void aListenerOnAQueueTheBrokerDeletesIsNotLeftInSilence(Client client) throws Exception {

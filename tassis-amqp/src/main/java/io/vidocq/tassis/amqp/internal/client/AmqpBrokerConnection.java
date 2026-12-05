@@ -63,6 +63,7 @@ import io.vidocq.tassis.core.TassisQueue;
 import io.vidocq.tassis.core.TassisTopic;
 import io.vidocq.tassis.core.internal.broker.BrokerConnection;
 import io.vidocq.tassis.core.internal.broker.CommitOutcomeUnknownException;
+import io.vidocq.tassis.core.internal.broker.ConsumerEndedException;
 import io.vidocq.tassis.core.internal.message.TassisMessage;
 import io.vidocq.tassis.core.internal.selector.Selector;
 import jakarta.jms.IllegalStateException;
@@ -270,6 +271,8 @@ public final class AmqpBrokerConnection implements BrokerConnection {
     private SenderLink coordinator;
     // The transaction of the next commit, if one was asked for ahead; null otherwise.
     private Declaration declaredAhead;
+    // Whether a caller is replacing the relay the broker ended: the others wait for it.
+    private boolean relayAttaching;
     // Whether a commit is attaching the coordinator link: the others wait for it.
     private boolean coordinatorAttaching;
     private long syncsAsked;
@@ -382,6 +385,7 @@ public final class AmqpBrokerConnection implements BrokerConnection {
                 coordinator = null;
                 declaredAhead = null;
                 coordinatorAttaching = false;
+                relayAttaching = false;
                 String peer = host + ":" + port;
                 opened.writer = Thread.ofVirtual().name("tassis-amqp-client-writer-" + peer)
                         .start(() -> write(opened, out));
@@ -777,10 +781,12 @@ public final class AmqpBrokerConnection implements BrokerConnection {
             freeHandles.add(handle);
             return;
         }
-        // The broker ends a link of its own accord: its consumer has nothing more to wait for.
+        // The broker ends a link of its own accord: its consumer receives nothing more, and says why.
         ReceiverLink receiver = receivers.remove(handle);
         if (receiver != null) {
             receiver.detached = true;
+            receiver.ended = true;
+            receiver.error = detach.error();
             receiver.draining = false;
             receiver.credit = 0;
             receiver.unsettled = 0;
@@ -1264,9 +1270,29 @@ public final class AmqpBrokerConnection implements BrokerConnection {
         byte[] octets = encode(message);
         lock.lock();
         try {
+            renewRelay();
             check(transfer(relay, octets, null));
         } finally {
             lock.unlock();
+        }
+    }
+
+    /**
+     * Attaches another link to send messages by, if the broker ended the one there was: what was
+     * sent by it has failed, what comes next need not. Under the lock.
+     */
+    private void renewRelay() throws JMSException {
+        // Attaching waits for the broker, and so lets other callers in: only one of them attaches.
+        await(() -> !relayAttaching);
+        if (!relay.detached) {
+            return;
+        }
+        relayAttaching = true;
+        try {
+            relay = attachSender("tassis-relay", NO_TARGET);
+        } finally {
+            relayAttaching = false;
+            changed.signalAll();
         }
     }
 
@@ -1356,6 +1382,7 @@ public final class AmqpBrokerConnection implements BrokerConnection {
         lock.lock();
         try {
             checkUsable();
+            renewRelay();
             if (messages.size() == 1 && consumed.isEmpty()) {
                 // One message is all or nothing by itself.
                 decide(relay, messages.get(0));
@@ -1372,7 +1399,12 @@ public final class AmqpBrokerConnection implements BrokerConnection {
             throws JMSException {
         // Attaching waits for the broker, and so lets other commits in: only one of them attaches.
         await(() -> !coordinatorAttaching);
-        if (coordinator == null) {
+        if (coordinator != null && coordinator.detached && declaredAhead != null) {
+            // Asked for on the link the broker ended: the broker rolled it back with that link.
+            sent.remove(declaredAhead.deliveryId());
+            declaredAhead = null;
+        }
+        if (coordinator == null || coordinator.detached) {
             coordinatorAttaching = true;
             try {
                 coordinator = attachSender("tassis-coordinator", new Coordinator(List.of(LOCAL_TRANSACTIONS)));
@@ -1961,6 +1993,10 @@ public final class AmqpBrokerConnection implements BrokerConnection {
         boolean closed;
         /** No longer attached: closed and done with, ended by the broker, or taken over. */
         boolean detached;
+        /** Ended by the broker of its own accord: a receive fails. */
+        boolean ended;
+        /** What the broker had against a link it ended, or {@code null} if it did not say. */
+        AmqpError error;
         /** Whether a close is still giving back what the link held. */
         boolean closing;
         /** How many callers are giving back what the link holds ahead: it hands out nothing meanwhile. */
@@ -2045,7 +2081,13 @@ public final class AmqpBrokerConnection implements BrokerConnection {
          */
         private AmqpDelivery next(Long deadline, long awaited) throws JMSException {
             while (true) {
-                if (closed || detached || AmqpBrokerConnection.this.closed) {
+                if (closed || AmqpBrokerConnection.this.closed) {
+                    return null;
+                }
+                if (detached) {
+                    if (ended) {
+                        throw endedByBroker();
+                    }
                     return null;
                 }
                 checkUsable();
@@ -2088,8 +2130,21 @@ public final class AmqpBrokerConnection implements BrokerConnection {
                 drain();
                 awaitQuietly(() -> !draining || detached);
                 checkUsable();
+                if (ended && !closed) {
+                    throw endedByBroker();
+                }
                 return started && !closed && !detached && givingBack == 0 ? ready() : null;
             }
+        }
+
+        private ConsumerEndedException endedByBroker() {
+            String message = "the broker ended the link of the consumer of " + address;
+            if (error == null) {
+                return new ConsumerEndedException(message + ", and gave no reason", null);
+            }
+            String condition = error.condition().toString();
+            String description = error.description() == null ? "" : ": " + error.description();
+            return new ConsumerEndedException(message + ": " + condition + description, condition);
         }
 
         @Override

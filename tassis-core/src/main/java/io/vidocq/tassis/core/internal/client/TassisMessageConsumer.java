@@ -20,6 +20,7 @@
 package io.vidocq.tassis.core.internal.client;
 
 import io.vidocq.tassis.core.internal.broker.BrokerConnection;
+import io.vidocq.tassis.core.internal.broker.ConsumerEndedException;
 import io.vidocq.tassis.core.internal.message.TassisMessage;
 import io.vidocq.tassis.core.internal.selector.Selector;
 import jakarta.jms.Destination;
@@ -214,6 +215,11 @@ final class TassisMessageConsumer implements QueueReceiver, TopicSubscriber, Ses
                     break;
                 }
                 session.dispatch(this, delivery);
+            }
+        } catch (ConsumerEndedException ended) {
+            if (listenerToCall() != null) {
+                // No call of the application is there to fail.
+                session.consumerEnded(ended);
             }
         } catch (JMSException interrupted) {
             // Only an interrupt ends a wait this way; nothing was taken from the broker.

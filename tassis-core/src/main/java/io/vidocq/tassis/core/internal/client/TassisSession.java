@@ -303,6 +303,11 @@ public sealed class TassisSession implements QueueSession, TopicSession permits 
         return connection;
     }
 
+    /** A consumer with a listener was ended by the broker. */
+    void consumerEnded(JMSException problem) {
+        connection.consumerEnded(problem);
+    }
+
     /** The broker, as this session's connection knows it. */
     BrokerConnection link() {
         return connection.link();

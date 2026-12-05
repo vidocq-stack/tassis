@@ -489,7 +489,7 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 - **Symptom**: the broker deletes the queue under a consumer: the blocked `receive()` returns null, every later `receive(2000)` returns null at once (a loop on it spins), a listener hears nothing more, even after the queue exists again, and the exception listener is not told. The reason the broker gave (`amqp:resource-deleted`) is lost. Apache Qpid JMS makes `receive` throw, names the reason, and told the exception listener in the listener case.
 - **Minimal repro**: `ArtemisLimitsTest.aReceiveOnAQueueTheBrokerDeletesSaysSo`, `ArtemisLimitsTest.aListenerOnAQueueTheBrokerDeletesIsNotLeftInSilence`.
 - **Cause** (established by reading): `AmqpBrokerConnection.detached` drops `detach.error()`; `ReceiverLink.next` returns null for a detached link as for a closed consumer. By reading only, no test: a link messages are sent by that the broker ends is never attached again, so every later send of the connection would fail.
-- **Status**: open, reproduced; not fixed; its tests are disabled.
+- **Status**: fixed 2026-12-05. As Apache Qpid JMS does: every `receive` of an ended consumer throws a `jakarta.jms.IllegalStateException` with the broker's condition and description (error code: the condition), and the exception listener is told for a consumer that has a listener, the connection staying open. The link messages are sent by, and the coordinator link, are attached again by the next send or commit; what was under way when the broker ended them still fails. `ClientEndedLinkTest` and the interop tests above. Unchanged: a browser whose link the broker ends returns what it had received.
 
 ## T-067 · 2026-12-04 · a null object in the AMQP typed encoding of Qpid JMS is refused
 

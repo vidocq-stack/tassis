@@ -49,6 +49,8 @@ import java.util.concurrent.locks.ReentrantLock;
  */
 public sealed class TassisConnection implements QueueConnection, TopicConnection permits TassisXAConnection {
 
+    private static final System.Logger LOG = System.getLogger(TassisConnection.class.getName());
+
     private final BrokerConnection link;
     private final Domain domain;
     private final int maxListenerDeliveries;
@@ -58,6 +60,7 @@ public sealed class TassisConnection implements QueueConnection, TopicConnection
     // Whether anything was done with the connection: after that, setClientID is too late (§6.1.2).
     private volatile boolean used;
     private volatile ExceptionListener exceptionListener;
+    private final ReentrantLock telling = new ReentrantLock();
     // Serialises the calls to setClientID: the identifier is set once. The broker gives it back
     // when the connection closes, and refuses to give one to a closed connection.
     private final ReentrantLock identity = new ReentrantLock();
@@ -108,9 +111,29 @@ public sealed class TassisConnection implements QueueConnection, TopicConnection
      */
     private void lost(JMSException problem) {
         lost = true;
-        ExceptionListener listener = exceptionListener;
-        if (listener != null && !closed) {
-            listener.onException(problem);
+        tell(problem);
+    }
+
+    /**
+     * The broker ended a consumer that has a listener, and the connection goes on: the exception
+     * listener is told, being the only way. On a thread of its own, since it may close the
+     * consumer, which waits for the dispatcher that calls here.
+     */
+    void consumerEnded(JMSException problem) {
+        LOG.log(System.Logger.Level.WARNING, problem.getMessage());
+        Thread.ofVirtual().name("tassis-consumer-ended").start(() -> tell(problem));
+    }
+
+    /** One call of the exception listener at a time. */
+    private void tell(JMSException problem) {
+        telling.lock();
+        try {
+            ExceptionListener listener = exceptionListener;
+            if (listener != null && !closed) {
+                listener.onException(problem);
+            }
+        } finally {
+            telling.unlock();
         }
     }
 
