@@ -60,6 +60,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -214,8 +215,9 @@ class ClientCommitOutcomeTest {
                 }
                 MessageProducer producer = session.createProducer(session.createQueue("out"));
                 for (int c = 0; c < commits; c++) {
-                    if (c > 0) {
-                        TimeUnit.MILLISECONDS.sleep(pause);
+                    if (c > 0 && pause > 0) {
+                        // The client lets time pass, and the broker stays.
+                        assertThrows(TimeoutException.class, () -> broker.get(pause, TimeUnit.MILLISECONDS));
                     }
                     for (int i = 0; i < sends; i++) {
                         producer.send(session.createTextMessage("result"));
