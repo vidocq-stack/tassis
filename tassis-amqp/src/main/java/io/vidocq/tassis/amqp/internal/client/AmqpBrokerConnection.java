@@ -2085,12 +2085,11 @@ public final class AmqpBrokerConnection implements BrokerConnection {
          * @param awaited the listening period the message is for, or a negative number for a receive
          */
         private AmqpDelivery next(Long deadline, long awaited) throws JMSException {
+            // With no deadline, a time that does not run out.
+            long remaining = deadline == null ? Long.MAX_VALUE : deadline - System.nanoTime();
             while (!closed && !AmqpBrokerConnection.this.closed) {
                 if (detached) {
-                    if (ended) {
-                        throw endedByBroker();
-                    }
-                    return null;
+                    return noneFromDetached();
                 }
                 checkUsable();
                 if (awaited >= 0 && (!listening || period != awaited)) {
@@ -2102,8 +2101,14 @@ public final class AmqpBrokerConnection implements BrokerConnection {
                 if (ready != null) {
                     return ready;
                 }
-                if (!awaitChange(deadline)) {
+                if (remaining <= 0) {
                     return lastCall();
+                }
+                try {
+                    remaining = changed.awaitNanos(remaining);
+                } catch (InterruptedException _) {
+                    Thread.currentThread().interrupt();
+                    throw new JMSException("interrupted while waiting for a message");
                 }
             }
             return null;
@@ -2122,27 +2127,12 @@ public final class AmqpBrokerConnection implements BrokerConnection {
             return ready;
         }
 
-        /**
-         * Waits until something changes or the deadline passes.
-         *
-         * @return {@code false}, without waiting, once the deadline has passed
-         */
-        private boolean awaitChange(Long deadline) throws JMSException {
-            try {
-                if (deadline == null) {
-                    changed.await();
-                    return true;
-                }
-                long remaining = deadline - System.nanoTime();
-                if (remaining > 0) {
-                    changed.awaitNanos(remaining);
-                    return true;
-                }
-                return false;
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new JMSException("interrupted while waiting for a message");
+        /** What a detached link has to give: nothing, or the reason the broker ended it. */
+        private AmqpDelivery noneFromDetached() throws JMSException {
+            if (ended) {
+                throw endedByBroker();
             }
+            return null;
         }
 
         /**
