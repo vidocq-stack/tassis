@@ -499,3 +499,34 @@ Entry format: `short id · date · symptom · minimal repro · cause hypothesis 
 - **Confirmed (2026-12-04)**: with Qpid JMS 2.11.0, switched to AMQP types by reflection in a temporary interop probe (not committed), `send` of an object message without an object to a `TassisServer` failed with `amqp:decode-error`.
 - **Fix**: a body that is one `amqp-value` null is read as no object; it then travels as the serialized null (T-047). Nothing is deserialized. Test: `JmsMessageCodecTest`. The probe passed after the fix. Other values of the typed encoding (a string, a map, a list) are not covered by this entry.
 - **Status**: fixed 2026-12-04.
+
+## T-068 · 2026-12-05 · the Tassis client cannot connect to IBM MQ
+
+- **Symptom**: with `tassis:amqp://` naming an IBM MQ 10.0.1.0 queue manager, creating the connection fails: `the broker at localhost:5674 does not let a client send by a link without an address (ANONYMOUS-RELAY)`. Nothing can be sent or received.
+- **Minimal repro**: a queue manager with its AMQP channel started and a user allowed to use a queue; `new` context from `-Dtassis.server=amqp://<host>:<port>`, then send a text message. Run by hand from a Vidocq application with an injected `JMSContext`; no test in the repository. The same sends and receives succeed against Artemis, and Apache Qpid JMS 2.10.0 sends and receives on the same IBM MQ queue.
+- **Cause**: IBM MQ does not offer the `ANONYMOUS-RELAY` capability, which the client requires of any broker (documented in `usage.adoc`, "A broker that is not Tassis").
+- **Hypothesis for a fix**: attach one sending link per destination when the capability is missing. Not tried; other differences with IBM MQ may show after it.
+- **Status**: open, reproduced; not fixed. A limit known by design until now, which keeps IBM MQ out of reach.
+
+## T-069 · 2026-12-05 · a selector the broker ignores is not reported: the consumer gets every message
+
+- **Symptom**: on RabbitMQ 4, a consumer created with `color = 'blue'` receives the message whose `color` is `red`. Nothing is thrown or logged.
+- **Minimal repro**: send two messages with `color` `red` then `blue` to an empty queue, create a consumer with the selector `color = 'blue'`, receive. Run by hand with `tassis:amqp://` and the address `/queues/<name>`; no test in the repository. Artemis, ActiveMQ Classic and Qpid Broker-J apply the selector. Apache Qpid JMS gets `red` from RabbitMQ too.
+- **Cause**: RabbitMQ does not apply the selector filter. The client puts it in the source of its `attach` (`AmqpBrokerConnection`) and, by a search of the code, never reads which filters the broker's answer kept (AMQP 1.0 §3.5.1).
+- **Hypothesis for a fix**: refuse the consumer when the answered source lacks the filter asked for. Not tried; what RabbitMQ answers there has not been captured.
+- **Status**: open, reproduced; not fixed.
+
+## T-070 · 2026-12-05 · no authentication in clear with Qpid Broker-J as configured by default
+
+- **Symptom**: on Qpid Broker-J 10.1.1, creating a context with a user and a password fails: `the broker offers no way to give it a user name and a password`.
+- **Minimal repro**: a Broker-J with its initial configuration, `createContext("guest", "guest")` on `tassis:amqp://`. Run by hand; no test in the repository. Apache Qpid JMS gets past authentication on the same broker. With `secureOnlyMechanisms: []` on the authentication provider, which allows `PLAIN` in clear, Tassis passes queue, selector, local transaction, topic and temporary queue.
+- **Cause** (established by reading): the client knows the SASL mechanisms `PLAIN` and `ANONYMOUS` only (`Conventions`). By hypothesis, Broker-J offers in clear only mechanisms such as `CRAM-MD5` and `SCRAM`; the list sent over AMQP has not been captured.
+- **Hypothesis for a fix**: add `SCRAM-SHA-256`. Not tried. `amqps` may be enough too, not tried.
+- **Status**: open, reproduced; not fixed.
+
+## T-071 · 2026-12-05 · against RabbitMQ, no transaction of several sends and no topic subscription
+
+- **Symptom**: on RabbitMQ 4, a commit of two sends throws `TransactionRolledBackRuntimeException: the transaction was rolled back: Transactions not supported`; a consumer on a topic named `/exchanges/amq.topic/<key>` is refused (`amqp_address_v1_not_permitted`). A commit of one send, with nothing consumed, succeeds because it needs no AMQP transaction, so the limit shows only at run time.
+- **Minimal repro**: a transacted context, two `send`, `commit`. Run by hand; no test in the repository.
+- **Cause**: RabbitMQ refuses the transaction coordinator link; Apache Qpid JMS is refused too, for transactions and for topics. For the topic, Tassis uses the topic name as the source address; whether another address form would work has not been tried.
+- **Status**: open; a limit of the broker for transactions, not established for topics. Tassis could say so in `usage.adoc`, "A broker that is not Tassis".
