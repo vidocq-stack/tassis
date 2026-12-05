@@ -22,6 +22,7 @@ package io.vidocq.tassis.server;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.vidocq.tassis.amqp.internal.messaging.AmqpMessage;
 import io.vidocq.tassis.amqp.internal.messaging.AmqpValue;
@@ -72,6 +73,15 @@ class ClientSilentBrokerTest {
     @Test
     void aConsumerCloses() throws Exception {
         against((consumer, answer) -> assertDoesNotThrow(consumer::close));
+    }
+
+    @Test
+    void aConsumerClosedByAnInterruptedThreadLeavesItInterrupted() throws Exception {
+        against((consumer, answer) -> {
+            Thread.currentThread().interrupt();
+            consumer.close();
+            assertTrue(Thread.interrupted());
+        });
     }
 
     @Test
